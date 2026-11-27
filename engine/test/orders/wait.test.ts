@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { estimateWait } from "../../src/stats/estimateWait.ts";
 import type { EdgeSample } from "../../src/stats/estimateWait.ts";
+import { loadResearchEdges } from "../../src/stats/loaders.ts";
 
 const MIN = 60_000;
 const ANCHOR = 123 * MIN;
@@ -53,4 +54,22 @@ test("monitor loader reads only the selected asset and first clip tier and masks
   ];
   await writeFile(path, `${lines.map(line => JSON.stringify(line)).join("\r\n")}\r\n{`, "utf8");
   assert.deepEqual(await loadMonitorEdges(path, "WETH"), [at(0, 60, -30), at(30, null)]);
+});
+
+test("research wait estimates skip empty pools and quote using the recorded liquidity", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "hsk-research-edges-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "cex"));
+  await writeFile(join(dir, "cex/BTC_binance.csv"), "300,100\n900,100\n");
+  const path = join(dir, "onchain_10min.csv");
+  const header = "block,ts,sq_whsk,sq_weth,sq_wbtc";
+  const rows = [`1,600,1,1,${1n << 96n}`, `2,1200,1,1,${1n << 96n}`];
+  await writeFile(path, [header, ...rows].join("\n"));
+  const legacy = await loadResearchEdges("WBTC", 100, dir);
+  assert.equal(legacy.length, 2);
+
+  await writeFile(path, [header + ",l_whsk,l_weth,l_wbtc", rows[0] + ",1,1,0", rows[1] + ",1,1,100000000"].join("\n"));
+  const edges = await loadResearchEdges("WBTC", 100, dir);
+  assert.deepEqual(edges.map(edge => edge.timestampMs), [1_200_000]);
+  assert.ok(edges[0].buyEdgeBps! < legacy[1].buyEdgeBps! && edges[0].sellEdgeBps! < legacy[1].sellEdgeBps!);
 });

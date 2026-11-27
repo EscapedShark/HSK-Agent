@@ -332,7 +332,7 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
     const stopLike = kind === 'stop' || kind === 'trailing_stop';
     const input = {
       kind, asset: value('asset'), side: value('side'), amountUsdt: Number(value('amountUsdt')),
-      worstEdgeBps: -Math.round(Number(value('maxPremium')) * 100),
+      maxPremiumPct: Number(value('maxPremium')),
       ...(stopLike ? {} : { deadlineHours: Number(value('deadlineHours')) }),
       ...(kind === 'stop' || kind === 'take_profit' || kind === 'buy_dip' ? { triggerRefPrice: Number(value('triggerRefPrice')) } : {}),
       ...(kind === 'trailing_stop' ? { trailingPct: Number(value('trailingPct')) } : {}),

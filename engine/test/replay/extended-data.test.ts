@@ -93,11 +93,12 @@ test("CLI overrides and the what-if environment select the dataset and use its r
   });
 
   assert.equal((await loadResearchSamples(undefined, ["WETH"])).WETH[0].liquidity, 0n);
-  const paired = await compareAutoGap("WETH", AUTO_GAP_DEFAULTS, AUTO_GAP_DEFAULTS);
+  const config = { ...AUTO_GAP_DEFAULTS, enabled: true };
+  const paired = await compareAutoGap("WETH", config, config);
   assert.deepEqual(paired.period, { from: null, to: null, samples: 0 });
   assert.equal(paired.current.buys, 0);
   assert.equal(paired.proposed.buys, 0);
-  assert.ok((await backtestAutoGap("WETH", AUTO_GAP_DEFAULTS, funded)).buys > 0);
+  assert.ok((await backtestAutoGap("WETH", config, funded)).buys > 0);
 
   const smartArgs = ["--asset", "WETH", "--side", "buy", "--horizon-hours", "1"];
   const noLiquidity = (await runReplay(parseReplayArgs(smartArgs))).smartOrders[0];
@@ -116,7 +117,7 @@ test("CLI overrides and the what-if environment select the dataset and use its r
   const next = START + 13 * 600;
   appendFileSync(join(empty, "onchain_10min.csv"), `\n14,${next},,${wethSqrt(96)},,,${10n ** 21n},`);
   appendFileSync(join(empty, "cex", "ETH_binance.csv"), `\n${next - 300},100`);
-  const refreshed = await backtestAutoGap("WETH", AUTO_GAP_DEFAULTS);
+  const refreshed = await backtestAutoGap("WETH", config);
   assert.equal(refreshed.sampleCount, 1);
   assert.equal(refreshed.firstSampleTimestampMs, next * 1000);
 });

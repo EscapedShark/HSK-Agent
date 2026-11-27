@@ -110,6 +110,7 @@ const autoGapAmount = { type: 'number', minimum: AUTO_GAP_DEFAULTS.minClipUsdt, 
 
 const backtestFields = {
   asset,
+  enabled: optional({ type: 'boolean', description: '开启或关闭，留空保持当前设置。' }),
   entry_edge_bps: optional({ ...targetEdge, description: '入场边际阈值，单位 bps。越高越保守，成交越少。' }),
   take_profit_edge_bps: optional({ ...targetEdge, description: '止盈边际阈值，单位 bps。' }),
   clip_usdt: optional({ ...autoGapAmount, description: '单次名义金额，单位 USDT。' }),
@@ -233,7 +234,8 @@ const tools = [
     backend => backend.getOpportunities()),
 
   defineTool<BacktestAutoGapArgs>('backtest_autogap',
-    '在相同历史区间比较当前与拟议的自动价差参数，返回扣除 gas 前的总盈亏和卖出次数，不更改设置。',
+    '在相同历史区间比较当前与拟议的自动价差参数，返回扣除 gas 前的总盈亏和卖出次数，不更改设置。'
+    + '关闭的策略在回放中不开新仓。要测试已关闭资产的参数，可传 enabled: true。',
     backtestFields, (backend, args) => {
       validateAutoGapArgs(args);
       return backend.backtestAutoGap(args);
@@ -241,10 +243,7 @@ const tools = [
 
   defineTool<ProposeAutoGapArgs>('propose_autogap_change',
     '生成自动价差设置提议，供用户在界面点「应用」。可调整目标资产（开关）、仓位大小（单次金额、持仓上限）、'
-    + '交易频率（两笔之间的冷却时间）和风险偏好（入场、止盈阈值和止损）。此工具不会修改设置。', {
-    ...backtestFields,
-    enabled: optional({ type: 'boolean', description: '提议开启或关闭，留空保持设置。' }),
-  }, (backend, args) => {
+    + '交易频率（两笔之间的冷却时间）和风险偏好（入场、止盈阈值和止损）。此工具不会修改设置。', backtestFields, (backend, args) => {
     validateAutoGapArgs(args);
     return backend.proposeAutoGapChange(args);
   }),

@@ -40,11 +40,11 @@ export function setupReviewPanel({ getJson, notice, refreshExecution }) {
     const lines = element('ul', '', 'proposal-lines');
     lines.append(...changeLines(proposal.changes, null).map(line => element('li', line)));
     card.append(lines);
-    if (proposal.backtest || (proposal.replayGate === 'unavailable' && Object.keys(proposal.changes).some(key => key !== 'enabled'))) {
-      card.append(element('p', replayLine(proposal.backtest), 'proposal-replay'));
-    }
+    card.append(element('p', replayLine(proposal.backtest), 'proposal-replay'));
     if (proposal.replayBlockedAutopilot) {
-      card.append(element('p', t('replay.blocked'), 'review-status review-status-failed'));
+      const reason = proposal.combinedReplayDeltaUsdt === null ? t('replay.combinedUnavailable') : Number.isFinite(proposal.combinedReplayDeltaUsdt)
+        ? t('replay.combinedBlocked', { delta: proposal.combinedReplayDeltaUsdt.toFixed(4) }) : t('replay.blocked');
+      card.append(element('p', reason, 'review-status review-status-failed'));
     }
     if (proposal.status === 'pending') {
       const actions = element('div', '', 'button-row');

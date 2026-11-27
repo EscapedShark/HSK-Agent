@@ -64,10 +64,23 @@ export function edgeBps(side: OrderSide, price: number | null, reference: number
   return Number.isFinite(edge) ? edge : null;
 }
 
+export function maxPremiumWorstEdgeBps(side: OrderSide, pct: number): number {
+  // Buy edge divides by the effective buy price; sell edge divides by the reference.
+  const exact = side === 'buy' ? -pct * 100 / (1 + pct / 100) : -pct * 100;
+  return Math.ceil(exact) || 0;
+}
+
 export function thresholdOutputRaw(
   asset: Asset, side: OrderSide, amountInRaw: bigint, refMid: number, thresholdBps: number,
+  buyPremiumPct?: number,
 ): readonly [bigint, bigint] {
   const [refNumerator, refDenominator] = decimalFraction(refMid);
+  if (side === 'buy' && buyPremiumPct !== undefined) {
+    // At the worst price, preserve the user's inclusive percentage cap in raw units.
+    const [pct, scale] = decimalFraction(buyPremiumPct);
+    return [amountInRaw * assetScale(asset) * refDenominator * 100n * scale,
+      USDT_SCALE * refNumerator * (100n * scale + pct)];
+  }
   const [edgeNumerator, edgeDenominator] = decimalFraction(thresholdBps);
   const multiplierDenominator = edgeDenominator * BPS_SCALE;
   const multiplierNumerator = multiplierDenominator + edgeNumerator;

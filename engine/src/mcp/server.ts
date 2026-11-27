@@ -86,7 +86,8 @@ export const ENGLISH_DESCRIPTIONS: ReadonlyMap<string, string> = new Map(Object.
     + 'settings, the position, P&L split into gap capture and inventory price change (valued at exchange prices), and a '
     + 'status field that explains what it is waiting for: entry is the buy condition, exit the sell condition.',
   backtest_autogap: 'Replay proposed auto-gap settings for one asset against its current settings. Supply at least '
-    + 'one of entry_edge_bps, take_profit_edge_bps, clip_usdt, max_inventory_usdt, cooldown_minutes or stop_loss_bps. '
+    + 'one of enabled, entry_edge_bps, take_profit_edge_bps, clip_usdt, max_inventory_usdt, cooldown_minutes or stop_loss_bps. '
+    + 'Disabled assets open no positions in replay. Set enabled to true to test entry settings for an asset that is off. '
     + 'Returns both historical total P&Ls before gas, sell counts and the replay period. No settings are saved.',
   get_opportunities: 'Read ranked HSKSwap buy and sell edges, the best watch-only cross-DEX route at each quote size, '
     + 'new pools and the last radar scan time. Cross-DEX comparisons include estimated gas and can show a loss.',

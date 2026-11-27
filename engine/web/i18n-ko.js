@@ -384,6 +384,8 @@ export const ko = {
   'replay.result': '{days}일 과거 재현 (가스비 차감 전) · 손익 {current} → {proposed} USDT · 매도 {sellsBefore} → {sellsAfter}회',
   'replay.unavailable': '과거 재현 결과를 확인할 수 없습니다.',
   'replay.blocked': '과거 재현 기준을 충족하지 못해 자동 조정이 이 변경을 적용하지 않았습니다.',
+  'replay.combinedBlocked': '이 자산의 제안을 함께 적용한 재현 손익 변화가 {delta} USDT로 −0.50 USDT 기준보다 낮아 모든 제안이 검토 대기 중입니다.',
+  'replay.combinedUnavailable': '설정을 함께 적용한 결과를 재현할 수 없어 이 자산의 모든 제안이 검토 대기 중입니다.',
   'radar.title': '기회 레이더',
   'radar.scan': '지금 스캔',
   'radar.scanning': '스캔 중…',

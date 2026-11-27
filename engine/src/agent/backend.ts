@@ -5,13 +5,19 @@ import type { Asset } from '../config.ts';
 import type { MonitorRecord } from '../monitor.ts';
 import { compactRadarSummary } from '../api/radar.ts';
 import type { RadarOverview } from '../api/radar.ts';
+import { LIVE_HOLDINGS_ERROR } from '../api/rebalance.ts';
 import type { BacktestComparison } from '../autogap/backtest.ts';
+import { AUTO_GAP_SETTING_KEYS } from '../autogap/config.ts';
+import type { AutoGapSettingKey } from '../autogap/config.ts';
+import { maxPremiumWorstEdgeBps } from '../orders/amounts.ts';
 import { DCA_PLAN_DEFAULTS } from '../orders/config.ts';
 import type { OrderSide } from '../orders/types.ts';
 import { estimateWait } from '../stats/estimateWait.ts';
 import type { EdgeSample } from '../stats/estimateWait.ts';
 import { loadMonitorEdges, loadResearchEdges } from '../stats/loaders.ts';
 import { withTimeout } from './timeout.ts';
+
+export { maxPremiumWorstEdgeBps };
 
 export type EstimateWaitArgs = {
   asset: Asset;
@@ -44,13 +50,10 @@ export type ProposeAutoGapArgs = {
   cooldown_minutes?: number;
   stop_loss_bps?: number;
 };
-export type BacktestAutoGapArgs = Omit<ProposeAutoGapArgs, 'enabled'>;
+export type BacktestAutoGapArgs = ProposeAutoGapArgs;
 
-/** Auto-gap settings a user (or the AI review, within bounds) may change, in the engine's own units. */
-export const AUTO_GAP_SETTING_KEYS = [
-  'enabled', 'entryEdgeBps', 'takeProfitEdgeBps', 'clipUsdt', 'maxInventoryUsdt', 'cooldownMs', 'stopLossBps',
-] as const;
-export type AutoGapSettingKey = typeof AUTO_GAP_SETTING_KEYS[number];
+export { AUTO_GAP_SETTING_KEYS };
+export type { AutoGapSettingKey };
 
 export function autoGapChanges(args: Omit<ProposeAutoGapArgs, 'asset'>) {
   const proposed: Record<AutoGapSettingKey, number | boolean | undefined> = {
@@ -108,6 +111,7 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const EDGE_SIZE_USDT = SUMMARY_CONFIG.edgeSizeUsdt;
+const REVIEW_ERROR_CODES = new Set(['auth', 'quota', 'timeout', 'unavailable', 'not_attached', 'no_api_key', 'invalid_output']);
 const DRAFT_SUMMARY = '已生成订单草稿。只有在界面点击确认后，订单才会生效。';
 const KNOWN_TOKENS = [
   { symbol: 'USDT', ...USDT },
@@ -121,6 +125,7 @@ const BACKEND_MESSAGES = {
   connection: '无法连接本地引擎，请检查引擎是否已启动。',
   unavailable: '本地引擎尚未提供此功能。',
   rejected: '本地引擎拒绝了请求，请检查订单或请求参数。',
+  liveHoldings: LIVE_HOLDINGS_ERROR,
   invalidData: '本地引擎返回了无法读取的数据。',
   timeout: '本地引擎请求超时，请稍后重试。',
   unsupportedDcaPeriod: '当前本地引擎只支持默认定投周期。请选择默认周期后再起草。',
@@ -138,13 +143,6 @@ type MarketRecord = MonitorRecord & { ageSeconds: number; stale: boolean };
 function orderPathSegment(orderId: string): string {
   if (!/^[A-Za-z0-9_:-]{1,128}$/.test(orderId)) throw new AgentBackendError('invalidOrderId');
   return encodeURIComponent(orderId);
-}
-
-export function maxPremiumWorstEdgeBps(side: OrderSide, pct: number): number {
-  // Buy edge divides by the effective buy price; sell edge divides by the reference.
-  const exact = side === 'buy' ? -pct * 100 / (1 + pct / 100) : -pct * 100;
-  // Rounding toward zero only tightens the user's price cap.
-  return Math.ceil(exact) || 0;
 }
 
 async function recentMonitorEdges(asset: Asset): Promise<EdgeSample[]> {
@@ -192,7 +190,7 @@ export class HttpAgentBackend implements AgentBackend {
     this.#draftSource = draftSource;
   }
 
-  async #request<T = unknown>(path: string, body?: object): Promise<T> {
+  async #request<T = unknown>(path: string, body?: object, errorSource?: 'execution' | 'review'): Promise<T> {
     return withTimeout(this.#timeoutMs, async signal => {
       const headers: Record<string, string> = { 'X-HSK-Local': '1', Accept: 'application/json' };
       if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -209,8 +207,23 @@ export class HttpAgentBackend implements AgentBackend {
         throw new AgentBackendError('connection');
       }
       if (response.status === 503 || response.status === 501) throw new AgentBackendError('unavailable');
-      if (!response.ok) throw new AgentBackendError('rejected');
+      if (!response.ok) {
+        if (path === '/api/orders/rebalance/draft' && response.status === 400) {
+          const failure = await response.json().catch(() => null);
+          if (failure?.error === LIVE_HOLDINGS_ERROR) throw new AgentBackendError('liveHoldings');
+        }
+        throw new AgentBackendError('rejected');
+      }
       try {
+        if (errorSource) {
+          // Fills keep the exchange source alongside its diagnostic. Execution and review records can
+          // also carry upstream messages, including in older logs read by the chat and MCP tools.
+          return JSON.parse(await response.text(), (key, value: unknown) => {
+            if (key !== 'error' || typeof value !== 'string') return value;
+            if (errorSource === 'review' && REVIEW_ERROR_CODES.has(value)) return value;
+            return `${errorSource}_error`;
+          }) as T;
+        }
         return await response.json() as T;
       } catch {
         throw new AgentBackendError('invalidData');
@@ -278,6 +291,7 @@ export class HttpAgentBackend implements AgentBackend {
     const worstEdgeBps = max_premium_pct === undefined ? undefined : maxPremiumWorstEdgeBps(side, max_premium_pct);
     const draft = await this.#request<Record<string, unknown>>('/api/orders/draft', {
       kind, asset, side, amountUsdt: amount_usdt, deadlineHours: deadline_hours, worstEdgeBps,
+      maxPremiumPct: side === 'buy' ? max_premium_pct : undefined,
       targetEdgeBps: target_edge_bps, triggerRefPrice: trigger_price, trailingPct: trailing_pct, validHours: valid_hours,
       source: this.#draftSource,
     });
@@ -293,20 +307,22 @@ export class HttpAgentBackend implements AgentBackend {
     const targets = { USDT: args.target_usdt_pct ?? 0, WHSK: args.target_whsk_pct ?? 0, WETH: args.target_weth_pct ?? 0,
       WBTC: args.target_wbtc_pct ?? 0 };
     const provided = [args.holding_usdt, args.holding_whsk, args.holding_weth, args.holding_wbtc].some(value => value !== undefined);
-    const holdings = provided ? { USDT: args.holding_usdt ?? 0, WHSK: args.holding_whsk ?? 0, WETH: args.holding_weth ?? 0,
-      WBTC: args.holding_wbtc ?? 0 } : undefined;
-    const worstEdgeBps = args.max_premium_pct === undefined ? undefined : -Math.round(args.max_premium_pct * 100);
+    let holdings;
+    if (provided && (await this.#request<{ mode: string }>('/api/risk')).mode === 'shadow') {
+      holdings = { USDT: args.holding_usdt ?? 0, WHSK: args.holding_whsk ?? 0, WETH: args.holding_weth ?? 0,
+        WBTC: args.holding_wbtc ?? 0 };
+    }
     const plan = await this.#request<Record<string, unknown>>('/api/orders/rebalance/draft', {
-      targets, holdings, deadlineHours: args.deadline_hours, worstEdgeBps, bandPct: args.band_pct, source: this.#draftSource,
+      targets, holdings, deadlineHours: args.deadline_hours, maxPremiumPct: args.max_premium_pct, bandPct: args.band_pct, source: this.#draftSource,
     });
     return { ...plan, summary: '调仓草稿。用户在界面点「全部确认」后订单才会生效。' };
   }
 
-  listOrders() { return this.#request('/api/orders'); }
+  listOrders() { return this.#request('/api/orders', undefined, 'execution'); }
   async cancelOrder(orderId: string) { return this.#request(`/api/orders/${orderPathSegment(orderId)}/cancel`, {}); }
   async getReport(orderId: string) { return this.#request(`/api/reports/${orderPathSegment(orderId)}`); }
-  getScoreboard() { return this.#request('/api/scoreboard'); }
-  getAutoGap() { return this.#request('/api/autogap'); }
+  getScoreboard() { return this.#request('/api/scoreboard', undefined, 'execution'); }
+  getAutoGap() { return this.#request('/api/autogap', undefined, 'execution'); }
 
   async getOpportunities() {
     return compactRadarSummary(await this.#request<RadarOverview>('/api/radar'));
@@ -327,8 +343,7 @@ export class HttpAgentBackend implements AgentBackend {
       // A proposal is still useful without the comparison; applying it re-reads the engine.
     }
     const changes = autoGapChanges(settings);
-    const backtest = Object.keys(changes).some(key => key !== 'enabled')
-      ? await this.backtestAutoGap({ asset, ...settings }).catch(() => null) : null;
+    const backtest = await this.backtestAutoGap({ asset, ...settings }).catch(() => null);
     return {
       asset, applied: false, current, changes, backtest,
       summary: '自动价差设置提案。用户在界面点「应用」后才会生效。',
@@ -350,7 +365,7 @@ export class HttpAgentBackend implements AgentBackend {
     };
   }
 
-  getAiReview() { return this.#request('/api/agent/reviews/latest'); }
+  getAiReview() { return this.#request('/api/agent/reviews/latest', undefined, 'review'); }
 
   async safetyCheck(tokenAddress: string) {
     if (!/^0x[0-9a-f]{40}$/i.test(tokenAddress)) throw new AgentBackendError('invalidTokenAddress');

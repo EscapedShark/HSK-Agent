@@ -140,6 +140,38 @@ test('an execution failure consumes the asset slot and trips the send risk gate 
   assert.match(store.state.lastDecisions.two.decision.reasonText, /consecutive_failed_sends/);
 });
 
+test('a disabled asset still sells its inventory on stop-loss, take-profit and timed unwinds', async t => {
+  for (const [rule, cost, heldHours, sellPrice] of [
+    ['STOP_EDGE_ACCEPTED', 21, 1, 9.99],
+    ['TAKE_PROFIT_EDGE_ACCEPTED', 20, 1, 10.1],
+    ['SOFT_UNWIND_EDGE_ACCEPTED', 20, 25, 9.99],
+    ['HARD_UNWIND_EDGE_ACCEPTED', 20, 49, 9.95],
+    ['AUTO_GAP_DISABLED', 20, 1, 9.95],
+  ] as const) {
+    const { store } = await setup(t);
+    const entry = store.state.autoGap.WHSK;
+    assert.equal(entry.config.enabled, false);
+    await store.commit({ ...store.state, autoGap: { ...store.state.autoGap, WHSK: { ...entry, state: {
+      ...entry.state, inventoryRaw: 2n * 10n ** 18n, costBasisUsdtRaw: usdtToRaw(cost),
+      openedAtMs: START - heldHours * 3_600_000,
+    } } } });
+    let buys = 0;
+    const runner = createRunner({ store, monitor: { collect: async () => [market('WHSK', 0)] },
+      quoteProviderForBlock: () => ({
+        quoteBuy: async () => { buys++; return 5n * 10n ** 18n; },
+        quoteSell: async (_, input) => input * usdtToRaw(sellPrice) / 10n ** 18n,
+      }) });
+    const result = await runner.tick();
+    assert.equal(buys, 0);
+    assert.equal(store.state.lastDecisions['autogap:WHSK'].decision.reasonCode, rule);
+    assert.equal(result.fills, rule === 'AUTO_GAP_DISABLED' ? 0 : 1);
+    if (result.fills) {
+      assert.equal(store.fills[0].side, 'sell');
+      assert.equal(store.state.autoGap.WHSK.state.inventoryRaw, 0n);
+    }
+  }
+});
+
 test('a final deadline attempt is persisted and recorded before the executor runs', async t => {
   const { store, stateDir } = await setup(t);
   const order = createSmartOrder({ id: 'deadline', asset: 'WETH', side: 'buy', amountInRaw: usdtToRaw(50),

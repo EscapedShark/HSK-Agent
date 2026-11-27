@@ -55,10 +55,10 @@ export async function loadAutoGapSamples(asset: Asset, dataDir = researchDataDir
 const round = (value: number | null, digits = 2) => value === null ? null : Number(value.toFixed(digits));
 
 async function evaluate(asset: Asset, config: AutoGapConfig, samples: Samples[Asset]) {
-  const summary = await replayAutoGap(asset, samples, { ...config, enabled: true },
+  const summary = await replayAutoGap(asset, samples, config,
     sample => createReplayQuoteProvider({ [asset]: sample }));
   return {
-    totalPnlUsdt: round(summary.totalPnlUsdt)!, realizedPnlUsdt: round(summary.realizedPnlUsdt)!,
+    totalPnlUsdt: summary.totalPnlUsdt, realizedPnlUsdt: round(summary.realizedPnlUsdt)!,
     edgeCaptureUsdt: round(summary.edgeCaptureUsdt)!, inventoryDriftUsdt: round(summary.inventoryDriftUsdt)!,
     buys: summary.buys, sells: summary.sells, maxDrawdownUsdt: round(summary.maxDrawdownUsdt)!,
     stopLossExits: summary.stopLossExits, unwindExits: summary.unwindExits,
@@ -78,7 +78,7 @@ export async function compareAutoGap(asset: Asset, current: AutoGapConfig, propo
   const [before, after] = await Promise.all([evaluate(asset, current, samples), evaluate(asset, proposed, samples)]);
   return {
     asset, current: before, proposed: after,
-    deltaTotalUsdt: round(after.totalPnlUsdt - before.totalPnlUsdt)!,
+    deltaTotalUsdt: after.totalPnlUsdt - before.totalPnlUsdt,
     period: {
       from: before.firstSampleTimestampMs === null ? null : new Date(before.firstSampleTimestampMs).toISOString(),
       to: before.lastSampleTimestampMs === null ? null : new Date(before.lastSampleTimestampMs).toISOString(),

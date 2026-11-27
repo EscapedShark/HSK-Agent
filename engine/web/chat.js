@@ -150,7 +150,6 @@ export function setupChatPanel({ getJson, notice, refreshExecution }) {
     const heading = element('h3', '');
     const lines = element('ul', '', 'proposal-lines');
     const replay = element('p', '', 'proposal-replay');
-    replay.hidden = !Object.keys(proposal.changes).some(key => key !== 'enabled');
     const apply = element('button', '', 'button button-primary');
     apply.type = 'button';
     const feedback = element('p', '', 'execution-feedback');
@@ -159,7 +158,7 @@ export function setupChatPanel({ getJson, notice, refreshExecution }) {
     const renderText = () => {
       heading.textContent = t('chat.proposalTitle', { asset: proposal.asset });
       lines.replaceChildren(...changeLines(proposal.changes, proposal.current).map(line => element('li', line)));
-      if (!replay.hidden) replay.textContent = replayLine(proposal.backtest);
+      replay.textContent = replayLine(proposal.backtest);
       apply.textContent = t('chat.apply');
     };
     renderText();
@@ -169,12 +168,7 @@ export function setupChatPanel({ getJson, notice, refreshExecution }) {
       apply.disabled = true;
       notice(feedback, () => t('chat.applying'));
       try {
-        // Merge onto the engine's current settings, so only the proposed values change.
-        const overview = await getJson('/api/autogap');
-        const enabled = typeof proposal.changes.enabled === 'boolean' ? proposal.changes.enabled
-          : overview?.[proposal.asset]?.config?.enabled;
-        if (typeof enabled !== 'boolean') throw new Error(t('autoGap.unavailable'));
-        await post(`/api/autogap/${proposal.asset}`, { ...proposal.changes, enabled }, 15_000);
+        await post(`/api/autogap/${proposal.asset}`, proposal.changes, 15_000);
         notice(feedback, () => t('chat.applied'), 'positive');
         void refreshExecution();
       } catch (error) {

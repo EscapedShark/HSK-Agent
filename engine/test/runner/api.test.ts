@@ -5,11 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
+import type { OrderDraft } from '../../src/api/drafts.ts';
 import type { RunnerApi } from '../../src/api/runner.ts';
 import { createServer } from '../../src/api/server.ts';
 import { POOLS } from '../../src/config.ts';
 import { formatJsonl } from '../../src/monitor.ts';
 import type { MonitorRecord } from '../../src/monitor.ts';
+import { assetAmountAtPrice } from '../../src/orders/amounts.ts';
+import { decide } from '../../src/orders/decide.ts';
 import { openStateStore } from '../../src/store/index.ts';
 
 // Never read the real key in the repository's .env from tests.
@@ -32,7 +35,7 @@ function record(timestampMs: number): MonitorRecord {
   };
 }
 
-async function fixture(t: TestContext, withRunner = true) {
+async function fixture(t: TestContext, withRunner = true, overrides: Partial<Pick<RunnerApi, 'mode' | 'balances' | 'getMarket'>> = {}) {
   const logDir = await mkdtemp(join(tmpdir(), 'hsk-runner-api-'));
   let current = START_MS;
   const now = () => current;
@@ -44,6 +47,7 @@ async function fixture(t: TestContext, withRunner = true) {
     captureArrival: async order => ({ arrivalReference: 2020, immediateQuote: {
       amountInRaw: order.amountInRaw, amountOutRaw: 50_000_000_000_000_000n,
     } }),
+    ...overrides,
   };
   const server = createServer({ logDir, now, runner: withRunner ? runner : undefined });
   const listening = once(server, 'listening');
@@ -70,6 +74,17 @@ async function json(response: Response, status = 200) {
   assert.equal(response.status, status, JSON.stringify(body));
   return body;
 }
+
+test('partial chat setting changes preserve a user disable and reject empty or unrecognized patches', async t => {
+  const { post } = await fixture(t);
+  const route = '/api/autogap/WETH';
+  await json(await post(route, { enabled: true, entryEdgeBps: 90 }));
+  await json(await post(route, { enabled: false }));
+  const { config } = await json(await post(route, { clipUsdt: 30 }));
+  assert.deepEqual([config.enabled, config.entryEdgeBps, config.clipUsdt], [false, 90, 30]);
+  await json(await post(route, {}), 400);
+  await json(await post(route, { budgetUsdt: 99 }), 400);
+});
 
 test('drafts use monitor wait estimates, confirm explicitly and record arrival benchmarks', async t => {
   const { logDir, origin, get, post, now, advance } = await fixture(t);
@@ -111,6 +126,83 @@ test('expired or cancelled drafts cannot be activated', async t => {
   await json(await post(`/api/orders/${other.id}/cancel`, {}));
   await json(await post(`/api/orders/${other.id}/confirm`, { confirm: true }), 404);
   assert.deepEqual(await json(await get('/api/orders')), []);
+});
+
+test('a 10 percent buy premium at reference 100 admits 110 and rejects higher prices', async t => {
+  const { post, store } = await fixture(t, true, { getMarket: () => ({ WETH: { ...record(START_MS), refMid: 100 } }) });
+  const draft = await json(await post('/api/orders/draft', { ...INPUT, amountUsdt: 55, maxPremiumPct: 10, forceCompleteAtDeadline: true }));
+  assert.equal(draft.worstEdgeBps, -909);
+  await json(await post(`/api/orders/${draft.id}/confirm`, { confirm: true }));
+  const order = store.state.orders[draft.id];
+  assert.ok(order.kind === 'smart');
+  const snapshot = { asset: 'WETH' as const, block: '0x1', timestampMs: order.deadlineMs, refMid: 100,
+    referenceReliable: true, poolMid: 110, prevPoolMid: null };
+  for (const price of [110, 110.0001, 111]) {
+    const decision = await decide(order, snapshot, {
+      quoteBuy: async (asset, input) => assetAmountAtPrice(asset, input, price),
+      quoteSell: async () => assert.fail('unexpected sell'),
+    }, { enginePaused: false, contractPaused: false, risk: { allowed: true, reasons: [] }, operatorGasOk: true });
+    assert.equal(decision.reasonCode, price === 110 ? 'DEADLINE_EDGE_ACCEPTED' : 'EDGE_BELOW_THRESHOLD');
+    if (price === 110) assert.equal(decision.minAmountOutRaw, 500_000_000_000_000_000n);
+  }
+});
+
+test('rebalance converts each leg at its own side and accepts legacy basis-point limits', async t => {
+  const market = record(START_MS);
+  const { post } = await fixture(t, true, { getMarket: () => ({ WETH: market, WBTC: { ...market, asset: 'WBTC' } }) });
+  const args = { holdings: { WETH: 1 }, targets: { WBTC: 100 } };
+  const rebalance = (limit: object) => post('/api/orders/rebalance/draft', { ...args, ...limit }).then(response => json(response));
+  const plan = await rebalance({ maxPremiumPct: 10 });
+  assert.deepEqual(plan.drafts.map((draft: OrderDraft) => [draft.side, draft.worstEdgeBps]), [['sell', -1000], ['buy', -909]]);
+  const legacy = await rebalance({ worstEdgeBps: -1000 });
+  assert.deepEqual(legacy.drafts.map((draft: OrderDraft) => draft.worstEdgeBps), [-1000, -1000]);
+});
+
+test('a trailing stop starts below the confirmation reference and bounds its draft fallback', async t => {
+  let market = { ...record(START_MS - 10_000), refMid: 100 };
+  const { now, post, advance, store } = await fixture(t, true, { getMarket: () => ({ WETH: market }) });
+  const draft = () => post('/api/orders/draft', { ...INPUT, deadlineHours: undefined, kind: 'trailing_stop',
+    side: 'sell', trailingPct: 5 }).then(response => json(response));
+  const fresh = await draft();
+  const fallback = await draft();
+  const bounded = await draft();
+  const missing = await draft();
+  assert.equal(fresh.initialStopPrice, 95);
+  advance(1000);
+  market = { ...record(now()), refMid: 94 };
+  const confirm = (id: string) => post(`/api/orders/${id}/confirm`, { confirm: true }).then(response => json(response));
+  const stop = await confirm(fresh.id);
+  assert.equal(stop.peakRefPrice, 94);
+  assert.equal(stop.triggerRefPrice, 89.30);
+  const decision = await decide(store.state.orders[fresh.id], { asset: 'WETH', timestampMs: now(), poolMid: 94,
+    refMid: 94, prevPoolMid: null, referenceReliable: true, block: '0x1' }, {
+    quoteBuy: async () => assert.fail('unexpected buy'), quoteSell: async () => assert.fail('unexpected sell'),
+  }, { enginePaused: false, contractPaused: false, risk: { allowed: true, reasons: [] }, operatorGasOk: true });
+  assert.equal(decision.reasonCode, 'STOP_NOT_TRIGGERED');
+  // This newer observation was delivered late and sampled before the draft was created.
+  market = { ...record(START_MS - 5000), refMid: 94, flags: { ...market.flags, unreliableReference: true } };
+  assert.equal((await confirm(bounded.id)).triggerRefPrice, 89.30);
+  market = { ...market, refMid: 97 };
+  assert.equal((await confirm(fallback.id)).triggerRefPrice, 95);
+  market = { ...market, refMid: 0 };
+  assert.equal((await confirm(missing.id)).triggerRefPrice, 95);
+});
+
+test('live rebalance rejects supplied holdings and sizes exclusively from contract balances', async t => {
+  const onChain = { USDT: 100_000_000n, WHSK: 0n, WETH: 0n, WBTC: 0n };
+  let balances: typeof onChain | null = onChain;
+  const { post, get } = await fixture(t, true, { mode: 'live', balances: () => balances });
+  const route = '/api/orders/rebalance/draft';
+  const targets = { WETH: 100 };
+  const fake = { targets, holdings: { USDT: 1000 } };
+  assert.match((await json(await post(route, fake), 400)).error, /executor contract balances/);
+  assert.deepEqual(await json(await get('/api/orders/drafts')), []);
+  const { drafts, holdingsSource } = await json(await post(route, { targets }));
+  assert.equal(holdingsSource, 'contract');
+  assert.equal(drafts[0].amountUsdt, 100);
+  balances = null;
+  assert.match((await json(await post(route, fake), 400)).error, /executor contract balances/);
+  await json(await post(route, { targets }), 409);
 });
 
 test('stop and DCA validation preserve their raw units and strategy defaults', async t => {

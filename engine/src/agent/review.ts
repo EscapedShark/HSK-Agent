@@ -3,12 +3,14 @@ import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises
 import { join } from 'node:path';
 import { AUTO_GAP_DEFAULTS, AUTO_GAP_LIMITS } from '../autogap/config.ts';
 import type { BacktestComparison } from '../autogap/backtest.ts';
+import type { AutoGapConfig } from '../autogap/types.ts';
 import { ASSETS } from '../config.ts';
 import type { Asset } from '../config.ts';
 import { AUTO_GAP_SETTING_KEYS } from './backend.ts';
 import type { AutoGapSettingKey } from './backend.ts';
 import { OpenAIError } from './openai.ts';
 import type { ChatMessage } from './openai.ts';
+import { redactSecrets } from './redact.ts';
 
 /**
  * The AI review: on a schedule and after market events, the model reads one snapshot of the market, the
@@ -20,7 +22,7 @@ import type { ChatMessage } from './openai.ts';
 export type ReviewTrigger = 'startup' | 'schedule' | 'manual' | 'price_move' | 'large_gap' | 'new_fill' | 'long_hold';
 export type Text3 = { en: string; zh: string; ko: string };
 export type ProposalStatus = 'pending' | 'applied' | 'auto_applied' | 'dismissed' | 'superseded' | 'failed';
-export type SettingChanges = Partial<Record<AutoGapSettingKey, number | boolean>>;
+export type SettingChanges = { [K in AutoGapSettingKey]?: AutoGapConfig[K] };
 type ReplayResult = Pick<BacktestComparison, 'deltaTotalUsdt' | 'period'> & {
   current: Pick<BacktestComparison['current'], 'totalPnlUsdt' | 'sells'>;
   proposed: Pick<BacktestComparison['proposed'], 'totalPnlUsdt' | 'sells'>;
@@ -38,6 +40,7 @@ export type ReviewProposal = {
   backtest: ReplaySummary | null;
   replayGate: 'passed' | 'failed' | 'unavailable';
   replayBlockedAutopilot?: true;
+  combinedReplayDeltaUsdt?: number | null;
   decidedAtMs?: number;
   error?: string;
 };
@@ -69,12 +72,14 @@ export interface ReviewDeps {
   /** The engine's current user-adjustable settings for an asset. */
   settings(asset: Asset): Record<AutoGapSettingKey, number | boolean> | null;
   backtest?(asset: Asset, changes: SettingChanges): Promise<ReplayResult>;
-  /** Applies a change through the engine's own validation. */
-  apply(asset: Asset, changes: SettingChanges): Promise<unknown>;
+  withState<T>(work: () => Promise<T>): Promise<T>;
+  /** Applies the changed fields through the engine's validation while the caller holds the state lock. */
+  applyLocked(asset: Asset, changes: SettingChanges): Promise<unknown>;
 }
 
 export type Completer = {
   model: string;
+  redact?: typeof redactSecrets;
   completeJson(messages: readonly ChatMessage[], name: string, schema: Record<string, unknown>): Promise<unknown>;
 };
 
@@ -174,7 +179,7 @@ export function validateProposal(raw: unknown, current: Record<AutoGapSettingKey
     if (typeof input.enabled !== 'boolean') return null;
     result.enabled = input.enabled;
   }
-  const numeric: [AutoGapSettingKey, unknown, readonly [number, number], boolean][] = [
+  const numeric: [Exclude<AutoGapSettingKey, 'enabled'>, unknown, readonly [number, number], boolean][] = [
     ['entryEdgeBps', input.entryEdgeBps, AUTO_GAP_LIMITS.entryEdgeBps, true],
     ['takeProfitEdgeBps', input.takeProfitEdgeBps, AUTO_GAP_LIMITS.takeProfitEdgeBps, true],
     ['clipUsdt', input.clipUsdt, AUTO_GAP_LIMITS.clipUsdt, false],
@@ -209,7 +214,7 @@ export function withinAutopilot(changes: SettingChanges) {
 }
 
 async function replayProposal(deps: ReviewDeps, asset: Asset, changes: SettingChanges): Promise<ReplaySummary | null> {
-  if (!deps.backtest || !Object.keys(changes).some(key => key !== 'enabled')) return null;
+  if (!deps.backtest) return null;
   try {
     const { current, proposed, period, deltaTotalUsdt } = await deps.backtest(asset, changes);
     if (!period.from || !period.to || period.samples <= 0) return null;
@@ -225,8 +230,11 @@ async function replayProposal(deps: ReviewDeps, asset: Asset, changes: SettingCh
   }
 }
 
+const replayFailed = (replay: ReplaySummary | null) => replay !== null && replay.deltaTotalUsdt < -0.5;
+const disableOnly = (changes: SettingChanges) => changes.enabled === false && Object.keys(changes).length === 1;
+type Decision = Pick<ReviewProposal, 'status' | 'decidedAtMs' | 'error' | 'replayBlockedAutopilot' | 'combinedReplayDeltaUsdt'>;
 type LogLine = { type: 'review'; review: Review }
-  | { type: 'decision'; id: string; index: number; status: ProposalStatus; decidedAtMs: number; error?: string };
+  | ({ type: 'decision'; id: string; index: number } & Decision);
 
 export class ReviewConflictError extends Error {}
 
@@ -260,9 +268,9 @@ export function createReviewer({
   const longHoldSeen: Partial<Record<Asset, number>> = {};
   let fillCount: number | null = null;
 
-  async function append(line: LogLine) {
+  async function append(...lines: LogLine[]) {
     await mkdir(dir, { recursive: true });
-    await appendFile(logPath, `${JSON.stringify(line)}\n`, 'utf8');
+    await appendFile(logPath, lines.map(line => `${JSON.stringify(line)}\n`).join(''), 'utf8');
   }
 
   function ensureLoaded() {
@@ -272,10 +280,15 @@ export function createReviewer({
         throw error;
       });
       const byId = new Map<string, Review>();
+      // Older review logs may contain unredacted provider text. Keep it out of both the API and previousReview.
+      const redact = (source && createCompleter()?.redact) || redactSecrets;
       for (const row of source.split('\n')) {
         if (!row.trim()) continue;
         let line: LogLine;
-        try { line = JSON.parse(row) as LogLine; } catch { continue; }
+        try {
+          line = JSON.parse(row, (key, value) =>
+            (key === 'en' || key === 'zh' || key === 'ko') && typeof value === 'string' ? redact(value).text : value) as LogLine;
+        } catch { continue; }
         if (line.type === 'review' && line.review?.id) {
           for (const proposal of line.review.proposals) {
             proposal.replayGate ??= 'unavailable';
@@ -283,8 +296,9 @@ export function createReviewer({
           }
           byId.set(line.review.id, line.review);
         } else if (line.type === 'decision') {
-          const proposal = byId.get(line.id)?.proposals[line.index];
-          if (proposal) Object.assign(proposal, { status: line.status, decidedAtMs: line.decidedAtMs, error: line.error });
+          const { id, index, type, ...decision } = line;
+          const proposal = byId.get(id)?.proposals[index];
+          if (proposal) Object.assign(proposal, decision);
         }
       }
       reviews = [...byId.values()].sort((a, b) => a.timestampMs - b.timestampMs).slice(-MAX_KEPT);
@@ -389,7 +403,7 @@ export function createReviewer({
         const item = validateProposal(raw, ASSETS.includes(asset) ? deps.settings(asset) : null);
         if (!item) continue;
         const backtest = await replayProposal(deps, item.asset, item.changes);
-        const replayGate = backtest === null ? 'unavailable' : backtest.deltaTotalUsdt < -0.5 ? 'failed' : 'passed';
+        const replayGate = backtest === null ? 'unavailable' : replayFailed(backtest) ? 'failed' : 'passed';
         proposals.push({ ...item, status: 'pending', withinAutopilot: withinAutopilot(item.changes), backtest, replayGate });
       }
       const review: Review = {
@@ -407,43 +421,64 @@ export function createReviewer({
         }
       }
       reviews = [...reviews, review].slice(-MAX_KEPT);
-      if (autopilot.enabled) {
+      const autoApply = autopilot.enabled;
+      if (autoApply) {
         for (const proposal of proposals) {
-          if (proposal.withinAutopilot && proposal.replayGate === 'failed') proposal.replayBlockedAutopilot = true;
+          if (proposal.withinAutopilot && proposal.replayGate === 'failed' && !disableOnly(proposal.changes)) {
+            proposal.replayBlockedAutopilot = true;
+          }
         }
       }
       await append({ type: 'review', review });
       lastFailure = null;
-      if (autopilot.enabled) {
-        for (const [index, proposal] of review.proposals.entries()) {
-          if (proposal.withinAutopilot && proposal.replayGate !== 'failed') await decideInternal(review, index, 'auto_applied');
-        }
+      for (const asset of new Set(proposals.map(proposal => proposal.asset))) {
+        if (!autoApply || !autopilot.enabled) break;
+        const activeDeps = deps;
+        await activeDeps.withState(async () => {
+          if (!autopilot.enabled) return;
+          const indexes = proposals.flatMap((p, i) => p.asset === asset && p.status === 'pending'
+            && p.withinAutopilot && !p.replayBlockedAutopilot ? [i] : []);
+          if (!indexes.length) return;
+          const changes: SettingChanges = Object.assign({}, ...indexes.map(i => proposals[i].changes));
+          if (indexes.some(i => Object.entries(proposals[i].changes).some(([key, value]) => changes[key as AutoGapSettingKey] !== value))) {
+            await recordDecision(review, indexes, { status: 'failed', decidedAtMs: now(), error: 'Conflicting changes for the same setting.' });
+            return;
+          }
+          const riskReducing = disableOnly(changes);
+          const replay = riskReducing ? null : await replayProposal(activeDeps, asset, changes);
+          // A user may switch autopilot off while the replay runs or while this asset waits for the lock.
+          if (!autopilot.enabled) return;
+          if (replayFailed(replay) || (indexes.length > 1 && replay === null && !riskReducing)) {
+            await recordDecision(review, indexes, { status: 'pending', replayBlockedAutopilot: true,
+              combinedReplayDeltaUsdt: replay?.deltaTotalUsdt ?? null });
+            return;
+          }
+          await applyLocked(review, indexes, asset, changes, 'auto_applied');
+        });
       }
       return review;
     })().finally(() => { running = null; });
     return running;
   }
 
-  async function decideInternal(review: Review, index: number, status: 'applied' | 'auto_applied' | 'dismissed') {
-    const proposal = review.proposals[index];
-    if (!proposal || proposal.status !== 'pending') throw new ReviewConflictError('proposal is not pending');
-    const decidedAtMs = now();
-    let error: string | undefined;
-    if (status === 'dismissed') proposal.status = 'dismissed';
-    else {
-      try {
-        if (!deps) throw new Error('engine unavailable');
-        await deps.apply(proposal.asset, proposal.changes);
-        proposal.status = status;
-      } catch (failure) {
-        error = failure instanceof Error ? failure.message.slice(0, 200) : 'apply failed';
-        proposal.status = 'failed';
-        proposal.error = error;
-      }
+  async function recordDecision(review: Review, indexes: number[], decision: Decision) {
+    const lines = indexes.map((index): LogLine => {
+      Object.assign(review.proposals[index], decision);
+      return { type: 'decision', id: review.id, index, ...decision };
+    });
+    await append(...lines);
+  }
+
+  async function applyLocked(review: Review, indexes: number[], asset: Asset, changes: SettingChanges, status: 'applied' | 'auto_applied') {
+    const decision: Decision = { status, decidedAtMs: now() };
+    try {
+      if (!deps) throw new Error('engine unavailable');
+      await deps.applyLocked(asset, changes);
+    } catch (failure) {
+      decision.status = 'failed';
+      decision.error = failure instanceof Error ? failure.message.slice(0, 200) : 'apply failed';
     }
-    proposal.decidedAtMs = decidedAtMs;
-    await append({ type: 'decision', id: review.id, index, status: proposal.status, decidedAtMs, ...(error ? { error } : {}) });
-    return review;
+    await recordDecision(review, indexes, decision);
   }
 
   function status() {
@@ -490,7 +525,14 @@ export function createReviewer({
       await ensureLoaded();
       const review = reviews.find(item => item.id === id);
       if (!review) throw new ReviewConflictError('review not found');
-      return decideInternal(review, index, action === 'apply' ? 'applied' : 'dismissed');
+      const decide = async () => {
+        const proposal = review.proposals[index];
+        if (!proposal || proposal.status !== 'pending') throw new ReviewConflictError('proposal is not pending');
+        if (action === 'apply') await applyLocked(review, [index], proposal.asset, proposal.changes, 'applied');
+        else await recordDecision(review, [index], { status: 'dismissed', decidedAtMs: now() });
+        return review;
+      };
+      return deps ? deps.withState(decide) : decide();
     },
     async setAutopilot(on: boolean) {
       await ensureLoaded();

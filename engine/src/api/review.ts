@@ -11,7 +11,7 @@ import { SHADOW_EVIDENCE } from '../store/index.ts';
 import { radarOverview, radarReviewSummary } from './radar.ts';
 import type { RadarController } from './radar.ts';
 import { RequestError } from './request.ts';
-import { applyAutoGapSettings, autoGapOverview, backtestAutoGapSettings, riskOverview } from './runner.ts';
+import { autoGapOverview, backtestAutoGapSettings, commitAutoGapSettings, riskOverview } from './runner.ts';
 import type { RunnerApi } from './runner.ts';
 
 type JsonValue = Parameters<typeof roundForModel>[0];
@@ -24,8 +24,7 @@ const HOUR_MS = 3_600_000;
 /** A completer for one review, or null when no API key is configured. Read per review, like the chat route. */
 export function createReviewCompleter(): Completer | null {
   try {
-    const client = createOpenAIClient({ timeoutMs: 120_000 });
-    return { model: client.model, completeJson: client.completeJson };
+    return createOpenAIClient({ timeoutMs: 120_000 });
   } catch {
     return null;
   }
@@ -176,12 +175,8 @@ export function createReviewDeps({ runner, now, readMarket, readHistory, radar }
 
     settings,
     backtest: (asset, changes) => backtestAutoGapSettings(runner, asset, changes),
-
-    apply(asset, changes) {
-      const current = settings(asset);
-      if (!current) throw new RequestError(404, 'unknown asset');
-      return applyAutoGapSettings(runner, asset, { ...changes, enabled: changes.enabled ?? current.enabled }, now);
-    },
+    withState: work => runner.withState(work),
+    applyLocked: (asset, changes) => commitAutoGapSettings(runner, asset, changes),
   };
 }
 

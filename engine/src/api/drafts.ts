@@ -3,7 +3,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ASSETS } from '../config.ts';
 import type { Asset } from '../config.ts';
-import { assetAmountAtPrice, positivePrice, usdtToRaw } from '../orders/amounts.ts';
+import { assetAmountAtPrice, maxPremiumWorstEdgeBps, positivePrice, usdtToRaw } from '../orders/amounts.ts';
 import {
   CONDITIONAL_ORDER_DEFAULTS, DCA_PLAN_DEFAULTS, SMART_ORDER_DEFAULTS, STOP_ORDER_DEFAULTS, TRAILING_STOP_LIMITS,
 } from '../orders/config.ts';
@@ -50,8 +50,14 @@ function parseInput(body: Record<string, unknown>) {
   const deadlineHours = numberInRange(body.deadlineHours === undefined ? defaultHours : body.deadlineHours,
     'deadlineHours', 0.25, maxHours);
   const defaultWorst = stopLike ? -STOP_ORDER_DEFAULTS.maxDiscountBps : SMART_ORDER_DEFAULTS.worstEdgeBps;
-  const worstEdgeBps = numberInRange(body.worstEdgeBps === undefined ? defaultWorst : body.worstEdgeBps,
-    'worstEdgeBps', -1000, 0);
+  const maxPremiumPct = body.maxPremiumPct === undefined ? undefined
+    : numberInRange(body.maxPremiumPct, 'maxPremiumPct', 0, 100 / 9);
+  const worst = maxPremiumPct === undefined ? (body.worstEdgeBps === undefined ? defaultWorst : body.worstEdgeBps)
+    : maxPremiumWorstEdgeBps(side, maxPremiumPct);
+  const worstEdgeBps = numberInRange(worst, 'worstEdgeBps', -1000, 0);
+  if (body.worstEdgeBps !== undefined && body.worstEdgeBps !== worstEdgeBps) {
+    throw new RequestError(400, 'worstEdgeBps and maxPremiumPct disagree');
+  }
   const defaultTarget = stopLike ? worstEdgeBps : SMART_ORDER_DEFAULTS.targetEdgeBps;
   const targetEdgeBps = numberInRange(body.targetEdgeBps === undefined ? defaultTarget : body.targetEdgeBps,
     'targetEdgeBps', stopLike ? worstEdgeBps : 0, stopLike ? worstEdgeBps : 1000);
@@ -71,6 +77,7 @@ function parseInput(body: Record<string, unknown>) {
   const validHours = conditional ? numberInRange(body.validHours === undefined ? CONDITIONAL_ORDER_DEFAULTS.validForMs / HOUR_MS
     : body.validHours, 'validHours', 1, CONDITIONAL_ORDER_DEFAULTS.maxValidForMs / HOUR_MS) : undefined;
   return { kind, side, asset, amountUsdt, deadlineHours, targetEdgeBps, worstEdgeBps,
+    ...(maxPremiumPct === undefined ? {} : { maxPremiumPct }),
     triggerRefPrice, forceCompleteAtDeadline, trailingBps, validHours } as const;
 }
 

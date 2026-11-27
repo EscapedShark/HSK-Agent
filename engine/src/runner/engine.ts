@@ -409,7 +409,7 @@ export function createRunner({
       for (const asset of ASSETS) {
         signal?.throwIfAborted();
         const { config, state } = next.autoGap[asset];
-        if (!config.enabled) continue;
+        if (!config.enabled && state.inventoryRaw === 0n) continue;
         const snapshot = snapshots.get(asset)!;
         const quotes = providers.get(asset)!;
         // Mode B may choose either direction. The sell wrapper applies the asset input cap.

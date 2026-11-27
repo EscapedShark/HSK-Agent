@@ -48,12 +48,13 @@ export async function loadResearchEdges(asset: Asset, clipSizeUsdt: number, data
   if (buyInput <= 0n) throw new RangeError("Clip size must be at least one raw USDT unit");
   const samples = (await loadResearchSamples(dataDir, [asset]))[asset];
   const edges: EdgeSample[] = [];
-  for (const { timestampMs, refMid, referenceReliable, sqrtPriceX96 } of samples) {
+  for (const { timestampMs, refMid, referenceReliable, sqrtPriceX96, liquidity } of samples) {
+    if (liquidity === 0n) continue;
     if (!referenceReliable || refMid === null) {
       edges.push({ timestampMs, buyEdgeBps: null, sellEdgeBps: null });
       continue;
     }
-    const quotes = createReplayQuoteProvider({ [asset]: { sqrtPriceX96 } });
+    const quotes = createReplayQuoteProvider({ [asset]: { sqrtPriceX96, liquidity } });
     const sellInput = sellAmountAtMid(buyInput, sqrtPriceX96);
     const buyPrice = effectivePrice(asset, "buy", buyInput, await quotes.quoteBuy(asset, buyInput));
     const sellPrice = sellInput > 0n

@@ -92,23 +92,37 @@ export type RadarOverview = ReturnType<typeof radarOverview>;
 function compactRoute({ buyVenue, sellVenue, netUsdt, netBps, exact }: RoundTrip) {
   return { buyVenue, sellVenue, netUsdt, netBps, exact };
 }
-function compactPool({ label, address, createdAtMs, depthUsd }: RankedPool) {
-  return { label, address, createdAtMs, depthUsd };
+function modelPoolLabel({ token0, token1, fee }: RankedPool) {
+  const tokenLabel = (token: RankedPool['token0']) => {
+    const symbol = token.symbol?.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 16) || 'unknown';
+    // Addresses have been validated by the directory, including when loading its cache.
+    return `${symbol}(${token.address})`;
+  };
+  return `${tokenLabel(token0)}/${tokenLabel(token1)} ${fee / 10_000}%`;
+}
+
+function compactPool(pool: RankedPool) {
+  return { label: modelPoolLabel(pool), address: pool.address, createdAtMs: pool.createdAtMs, depthUsd: pool.depthUsd };
 }
 
 export function compactRadarSummary({ scan, status, opportunities }: RadarOverview) {
   const cross = scan?.crossDex;
   const errors = [...(scan?.errors ?? [])];
   if (status.lastError) errors.push({ source: 'radar', message: status.lastError });
+  const ranked = opportunities.slice(0, 10).map(item => {
+    if (item.kind !== 'new_pool') return item;
+    const pool = scan?.newPools.find(candidate => candidate.address === item.address);
+    return { ...item, poolLabel: pool ? modelPoolLabel(pool) : item.address };
+  });
   return {
     updatedAtMs: scan?.updatedAtMs ?? null,
-    opportunities: opportunities.slice(0, 10),
+    opportunities: ranked,
     crossDex: cross ? { sizes: cross.sizes.map(({ sizeUsdt, best }) => ({ sizeUsdt, best: best && compactRoute(best) })),
       anyProfitable: cross.anyProfitable, executableByNunchi: cross.executableByNunchi, executableReason: cross.executableReason } : null,
     newPoolCount: scan?.newPools.length ?? 0,
     newPools: (scan?.newPools ?? []).slice(0, 5).map(compactPool),
     errorCount: errors.length,
-    errors: errors.slice(0, 8),
+    errors: errors.slice(0, 8).map(({ source }) => ({ source, code: 'source_error' })),
   };
 }
 
@@ -119,7 +133,7 @@ export function radarReviewSummary(overview: RadarOverview, nowMs: number) {
     pool.createdAtMs !== null && pool.createdAtMs >= nowMs - DAY_MS && pool.createdAtMs <= nowMs);
   const cross = scan?.crossDex;
   return {
-    updatedAtMs: compact.updatedAtMs, opportunities: overview.opportunities.slice(0, 5),
+    updatedAtMs: compact.updatedAtMs, opportunities: compact.opportunities.slice(0, 5),
     newPoolCount24h: newPools.length, newPools24h: newPools.slice(0, 5).map(compactPool),
     bestCrossDex: cross?.best ? { sizeUsdt: cross.best.sizeUsdt, ...compactRoute(cross.best), executableByNunchi: false } : null,
     anyProfitable: cross?.anyProfitable ?? null, errorCount: compact.errorCount, errors: compact.errors,

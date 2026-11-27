@@ -179,7 +179,7 @@ export function createServer({ logDir = DEFAULT_LOG_DIR, now = Date.now, runner,
         return new Response(stringifyJson(await route.run(runner, body)));
       } catch (error) {
         if (!(error instanceof RequestError)) throw error;
-        return new Response(null, { status: error.status });
+        return Response.json({ error: error.message }, { status: error.status });
       }
     }
     // HttpAgentBackend otherwise defaults to port 8787. Use this server's own

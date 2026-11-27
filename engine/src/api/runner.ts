@@ -1,9 +1,9 @@
 import { compareAutoGap } from '../autogap/backtest.ts';
-import { AUTO_GAP_LIMITS, URGENT_EXIT_EDGE_BPS } from '../autogap/config.ts';
+import { AUTO_GAP_LIMITS, AUTO_GAP_SETTING_KEYS, URGENT_EXIT_EDGE_BPS } from '../autogap/config.ts';
 import { ASSETS, USDT } from '../config.ts';
 import type { Asset } from '../config.ts';
 import type { MonitorRecord } from '../monitor.ts';
-import { clipNotionalUsdt } from '../orders/amounts.ts';
+import { clipNotionalUsdt, positivePrice } from '../orders/amounts.ts';
 import { createDcaPlan, createSmartOrder, createStopOrder, thresholdBps } from '../orders/decide.ts';
 import type { ExecutionAmounts } from '../orders/report.ts';
 import type { Order } from '../orders/types.ts';
@@ -13,14 +13,14 @@ import { buildScoreboard, SHADOW_EVIDENCE } from '../store/index.ts';
 import type { EngineState, RecordedDecision, StateStore } from '../store/index.ts';
 import { createDraft, HOUR_MS, numberInRange, parseAsset } from './drafts.ts';
 import type { OrderDraft } from './drafts.ts';
-import { holdingsFromBalances, parseHoldings, parseTargets, planRebalance, REBALANCE_DEFAULTS } from './rebalance.ts';
+import { holdingsFromBalances, LIVE_HOLDINGS_ERROR, parseHoldings, parseTargets, planRebalance, REBALANCE_DEFAULTS } from './rebalance.ts';
 import { readOrderReport, reliableReference } from './reports.ts';
 import { RequestError } from './request.ts';
 
 const RECENT_LIMIT = 100;
 
 export interface RunnerApi {
-  readonly mode: 'shadow';
+  readonly mode: 'shadow' | 'live';
   /** Evidence label of the runner's fills; live runners report e.g. 'mainnet live' or 'anvil fork'. */
   readonly evidence?: string;
   readonly store: StateStore;
@@ -175,14 +175,19 @@ function mergeAutoGapSettings(base: AutoGapEntry['config'], body: JsonBody) {
 
 /** Validates and saves a settings change; the dashboard form, chat proposals and the AI review all go through here. */
 export function applyAutoGapSettings(runner: RunnerApi, asset: Asset, body: JsonBody, now: () => number) {
-  if (typeof body.enabled !== 'boolean') throw new RequestError(400, 'enabled must be a boolean');
+  if (!AUTO_GAP_SETTING_KEYS.some(key => Object.hasOwn(body, key))) throw new RequestError(400, 'provide an auto-gap setting');
   return runner.withState(async () => {
-    const current = runner.store.state;
-    const entry = current.autoGap[asset];
-    const config = mergeAutoGapSettings(entry.config, body);
-    await runner.store.commit({ ...current, autoGap: { ...current.autoGap, [asset]: { ...entry, config } } });
+    await commitAutoGapSettings(runner, asset, body);
     return autoGapOverview(runner, now())[asset];
   });
+}
+
+/** The caller holds the runner lock from reading the current config through this partial update. */
+export function commitAutoGapSettings(runner: RunnerApi, asset: Asset, body: JsonBody) {
+  const current = runner.store.state;
+  const entry = current.autoGap[asset];
+  const config = mergeAutoGapSettings(entry.config, body);
+  return runner.store.commit({ ...current, autoGap: { ...current.autoGap, [asset]: { ...entry, config } } });
 }
 
 /** Replays the current and the changed settings over the 15-day research samples. Saves nothing. */
@@ -198,10 +203,11 @@ export function riskOverview(runner: RunnerApi) {
     verdict, paused: state.killSwitch };
 }
 
-function orderForDraft(draft: OrderDraft, nowMs: number, reference: number | null) {
+function orderForDraft(draft: OrderDraft, nowMs: number, market: Partial<Record<Asset, MonitorRecord>>) {
   const { id, asset, kind, side, amountInRaw, deadlineHours, targetEdgeBps, worstEdgeBps, forceCompleteAtDeadline } = draft;
   const deadlineSpan = Math.round(deadlineHours * HOUR_MS);
-  const childDefaults = { targetEdgeBps, worstEdgeBps, forceCompleteAtDeadline };
+  const childDefaults = { targetEdgeBps, worstEdgeBps, forceCompleteAtDeadline,
+    ...(side === 'buy' && draft.maxPremiumPct !== undefined ? { maxPremiumPct: draft.maxPremiumPct } : {}) };
   if (kind === 'dca') {
     return createDcaPlan({ id, asset, usdtPerPeriodRaw: amountInRaw, nextRunMs: nowMs, windowMs: deadlineSpan, childDefaults });
   }
@@ -210,9 +216,14 @@ function orderForDraft(draft: OrderDraft, nowMs: number, reference: number | nul
     return createStopOrder({ ...common, triggerRefPrice: draft.triggerRefPrice!, maxDiscountBps: -worstEdgeBps });
   }
   if (kind === 'trailing_stop') {
-    // The peak starts at the newest reliable reference, so the stop never begins below the market.
-    const peak = Math.max(reference ?? 0, draft.referenceAtDraft ?? 0);
-    if (!(peak > 0)) throw new RequestError(409, 'a recent reliable exchange reference is required for a trailing stop');
+    // Start at confirmation. Keep the draft fallback unless its stop would already hit a newer known price.
+    const record = market[asset];
+    const sampledAt = record ? Date.parse(record.timestamp) : NaN;
+    const reference = recentReference(market, asset, nowMs);
+    let peak = reference ?? draft.referenceAtDraft;
+    if (!positivePrice(peak)) throw new RequestError(409, 'a recent reliable exchange reference is required for a trailing stop');
+    if (reference === null && record && sampledAt <= nowMs && positivePrice(record.refMid) &&
+      peak * (1 - draft.trailingBps! / 10_000) >= record.refMid) peak = record.refMid;
     return createStopOrder({ ...common, triggerRefPrice: peak, peakRefPrice: peak, trailingBps: draft.trailingBps!,
       maxDiscountBps: -worstEdgeBps });
   }
@@ -244,7 +255,7 @@ export function createRunnerRoutes(logDir: string, now: () => number) {
         drafts.delete(id);
         throw new RequestError(410, 'draft expired');
       }
-      const order = orderForDraft(draft, timestampMs, recentReference(runner.getMarket(), draft.asset, timestampMs));
+      const order = orderForDraft(draft, timestampMs, runner.getMarket());
       if (order.kind === 'dca') {
         await runner.store.commit({ ...current, plans: { ...current.plans, [id]: order } });
         drafts.delete(id);
@@ -312,17 +323,24 @@ export function createRunnerRoutes(logDir: string, now: () => number) {
       const targets = parseTargets(body.targets);
       const contractBalances = runner.balances?.() ?? null;
       let holdings;
-      if (body.holdings !== undefined) holdings = parseHoldings(body.holdings);
-      else if (contractBalances) holdings = holdingsFromBalances(contractBalances);
-      else throw new RequestError(400, 'holdings are required in shadow mode; live mode reads the contract balances');
+      if (runner.mode === 'live' || contractBalances !== null) {
+        if (body.holdings !== undefined) throw new RequestError(400, LIVE_HOLDINGS_ERROR);
+        if (!contractBalances) throw new RequestError(409, 'executor contract balances are unavailable');
+        holdings = holdingsFromBalances(contractBalances);
+      } else {
+        if (body.holdings === undefined) throw new RequestError(400, 'holdings are required in shadow mode; live mode reads the contract balances');
+        holdings = parseHoldings(body.holdings);
+      }
       const reference = (asset: Asset) => recentReference(runner.getMarket(), asset, now());
       const prices = Object.fromEntries(ASSETS.map(asset => [asset, recentReference(runner.getMarket(), asset, nowMs)]));
       const bandPct = body.bandPct === undefined ? REBALANCE_DEFAULTS.bandPct : numberInRange(body.bandPct, 'bandPct', 0.5, 20);
+      const maxPremiumPct = body.maxPremiumPct === undefined ? undefined : numberInRange(body.maxPremiumPct, 'maxPremiumPct', 0, 10);
       const plan = planRebalance({ holdings, targets, prices, bandPct });
       const legDrafts: OrderDraft[] = [];
       for (const leg of plan.legs) {
         const draft = await createDraft({ kind: 'smart', asset: leg.asset, side: leg.side, amountUsdt: leg.amountUsdt,
-          deadlineHours: body.deadlineHours ?? REBALANCE_DEFAULTS.deadlineHours, worstEdgeBps: body.worstEdgeBps, source: body.source },
+          deadlineHours: body.deadlineHours ?? REBALANCE_DEFAULTS.deadlineHours, maxPremiumPct,
+          worstEdgeBps: body.worstEdgeBps, source: body.source },
         logDir, now, reference);
         legDrafts.push(draft);
       }

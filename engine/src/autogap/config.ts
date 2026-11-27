@@ -19,6 +19,12 @@ export const AUTO_GAP_DEFAULTS: AutoGapConfig = {
 
 export const URGENT_EXIT_EDGE_BPS = -100;
 
+/** Auto-gap settings a user or a bounded review proposal may change, in engine units. */
+export const AUTO_GAP_SETTING_KEYS = [
+  'enabled', 'entryEdgeBps', 'takeProfitEdgeBps', 'clipUsdt', 'maxInventoryUsdt', 'cooldownMs', 'stopLossBps',
+] as const;
+export type AutoGapSettingKey = typeof AUTO_GAP_SETTING_KEYS[number];
+
 /** Ranges the dashboard, the chat proposals and the AI review accept for user-adjustable settings. */
 export const AUTO_GAP_LIMITS = {
   entryEdgeBps: [0, 1000],

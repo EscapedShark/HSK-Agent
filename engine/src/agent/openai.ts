@@ -117,7 +117,8 @@ export function createOpenAIClient({ fetch: transport = globalThis.fetch, timeou
         const message = firstMessage(payload);
         if (typeof message.content !== "string" || !message.content.trim()) throw new OpenAIError(OPENAI_UNAVAILABLE);
         try {
-          return JSON.parse(message.content) as unknown;
+          return JSON.parse(message.content, (_key, value: unknown) =>
+            typeof value === "string" ? redactSecrets(value, apiKey).text : value) as unknown;
         } catch {
           throw new OpenAIError(OPENAI_UNAVAILABLE);
         }

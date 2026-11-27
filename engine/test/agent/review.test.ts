@@ -8,8 +8,14 @@ import {
   AUTOPILOT_BOUNDS, createReviewer, validateProposal, withinAutopilot,
 } from '../../src/agent/review.ts';
 import type { Completer, Probe, ReviewDeps } from '../../src/agent/review.ts';
-import { createReviewRoutes } from '../../src/api/review.ts';
+import { createReviewDeps, createReviewRoutes } from '../../src/api/review.ts';
 import { RequestError } from '../../src/api/request.ts';
+import { applyAutoGapSettings } from '../../src/api/runner.ts';
+import { compareAutoGap } from '../../src/autogap/backtest.ts';
+import { AUTO_GAP_DEFAULTS } from '../../src/autogap/config.ts';
+import { ENGINE_DIR } from '../../src/config.ts';
+import { createRunner } from '../../src/runner/engine.ts';
+import { openStateStore } from '../../src/store/index.ts';
 
 const CURRENT = {
   enabled: true, entryEdgeBps: 80, takeProfitEdgeBps: 80, clipUsdt: 50, maxInventoryUsdt: 100,
@@ -30,7 +36,8 @@ function fakeDeps(overrides: Partial<ReviewDeps> = {}) {
     probe: () => probe,
     snapshot: async () => ({ evidence: 'mainnet live, read-only', assets: { WBTC: { gapBps: -312 } } }),
     settings: () => ({ ...CURRENT }),
-    apply: async (asset, changes) => { applied.push([asset, changes]); return {}; },
+    withState: work => work(),
+    applyLocked: async (asset, changes) => { applied.push([asset, changes]); },
     ...overrides,
   };
   return { deps, applied, setProbe: (next: Probe) => { probe = next; } };
@@ -131,7 +138,7 @@ test('reviews persist pre-gas comparisons and only block autopilot below the rep
   const { deps, applied } = fakeDeps({ backtest: async (asset, changes) => {
     checked.push([asset, changes]);
     if (asset === 'WHSK') throw new Error('data unavailable');
-    const deltaTotalUsdt = asset === 'WETH' ? -0.51 : -0.5;
+    const deltaTotalUsdt = asset === 'WETH' ? -0.5067 : -0.5;
     return {
       current: { totalPnlUsdt: 0, sells: 12 }, proposed: { totalPnlUsdt: deltaTotalUsdt, sells: 11 }, deltaTotalUsdt,
       period: { from: '2026-11-01T01:00:00Z', to: '2026-11-16T13:00:00Z', samples: 300 },
@@ -145,23 +152,24 @@ test('reviews persist pre-gas comparisons and only block autopilot below the rep
   await reviewer.setAutopilot(true);
   const review = await reviewer.run('manual');
   assert.ok(review);
-  assert.deepEqual(checked, proposed.map(({ asset }) => [asset, { cooldownMs: 180_000 }]));
+  const individual = proposed.map(({ asset }) => [asset, { cooldownMs: 180_000 }]);
+  assert.deepEqual(checked, [...individual, ...individual.slice(1)]);
   const [blocked, boundary, unavailable] = review.proposals;
-  assert.deepEqual(blocked.backtest, { currentTotalUsdt: 0, proposedTotalUsdt: -0.51, deltaTotalUsdt: -0.51,
+  assert.deepEqual(blocked.backtest, { currentTotalUsdt: 0, proposedTotalUsdt: -0.5067, deltaTotalUsdt: -0.5067,
     currentSells: 12, proposedSells: 11, days: 15.5 });
   assert.equal(blocked.replayBlockedAutopilot, true);
   assert.equal(unavailable.backtest, null);
   assert.deepEqual([blocked, boundary, unavailable].map(item => [item.replayGate, item.status]), [
     ['failed', 'pending'], ['passed', 'auto_applied'], ['unavailable', 'auto_applied'],
   ]);
-  assert.deepEqual(applied, checked.slice(1));
+  assert.deepEqual(applied, individual.slice(1));
   const restarted = createReviewer({ dir, createCompleter: () => null });
   assert.deepEqual((await restarted.latest()).review?.proposals[0], blocked);
   await reviewer.decide(review.id, 0, 'apply');
   assert.deepEqual(applied.at(-1), checked[0]);
 });
 
-test('enabled-only and invalid proposals do not run a replay, and empty history is unavailable', async () => {
+test('enabled-only proposals show their replay, invalid proposals are dropped and empty history is unavailable', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nunchi-review-'));
   const checked: string[] = [];
   const { deps, applied } = fakeDeps({ backtest: async asset => {
@@ -177,11 +185,134 @@ test('enabled-only and invalid proposals do not run a replay, and empty history 
   const reviewer = createReviewer({ dir, createCompleter: () => completer });
   reviewer.attach(deps);
   const review = await reviewer.run();
-  assert.deepEqual(checked, ['WBTC']);
+  assert.deepEqual(checked, ['WETH', 'WBTC']);
   assert.deepEqual(review?.proposals.map(item => [item.asset, item.replayGate, item.backtest]), [
     ['WETH', 'unavailable', null], ['WBTC', 'unavailable', null],
   ]);
   assert.deepEqual(applied, []);
+});
+
+function comparison(deltaTotalUsdt = 0) {
+  return { current: { totalPnlUsdt: 5, sells: 2 }, proposed: { totalPnlUsdt: 5 + deltaTotalUsdt, sells: 1 },
+    deltaTotalUsdt, period: { from: '2026-11-01', to: '2026-11-16', samples: 100 } };
+}
+
+test('a queued user disable is preserved and the autopilot gates against the committed settings', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nunchi-review-'));
+  const store = await openStateStore({ dir: join(dir, 'state') });
+  const runner = { ...createRunner({ store }), mode: 'shadow' as const };
+  await applyAutoGapSettings(runner, 'WETH', { enabled: true }, Date.now);
+  const queued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const lock = runner.withState(() => release.promise);
+  const disable = applyAutoGapSettings(runner, 'WETH', { enabled: false, entryEdgeBps: 90 }, Date.now);
+  const deps = createReviewDeps({ runner, now: Date.now, readMarket: () => ({}), readHistory: () => [] });
+  const replayed: boolean[] = [];
+  const { completer } = fakeCompleter([output([{ asset: 'WETH', changes: { clipUsdt: 30 }, reason: text('smaller clip') }])]);
+  const reviewer = createReviewer({ dir, createCompleter: () => completer });
+  reviewer.attach({ ...deps,
+    withState: work => { queued.resolve(); return runner.withState(work); },
+    backtest: async () => { replayed.push(store.state.autoGap.WETH.config.enabled); return comparison(); },
+  });
+  await reviewer.setAutopilot(true);
+  const run = reviewer.run();
+  await queued.promise;
+  release.resolve();
+  await Promise.all([lock, disable]);
+  assert.equal((await run)?.proposals[0].status, 'auto_applied');
+  assert.deepEqual(replayed, [true, false]);
+  const { enabled, entryEdgeBps, clipUsdt } = store.state.autoGap.WETH.config;
+  assert.deepEqual({ enabled, entryEdgeBps, clipUsdt }, { enabled: false, entryEdgeBps: 90, clipUsdt: 30 });
+});
+
+test('disabling autopilot between assets leaves every later proposal pending', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nunchi-review-'));
+  const { completer } = fakeCompleter([output(['WETH', 'WHSK', 'WBTC'].map(asset => ({
+    asset, reason: text('smaller clip'), changes: { clipUsdt: 30 },
+  })))]);
+  const reviewer = createReviewer({ dir, createCompleter: () => completer });
+  const applied: string[] = [];
+  reviewer.attach(fakeDeps({ applyLocked: async asset => {
+    applied.push(asset);
+    await reviewer.setAutopilot(false);
+  } }).deps);
+  await reviewer.setAutopilot(true);
+  assert.deepEqual((await reviewer.run())?.proposals.map(p => p.status), ['auto_applied', 'pending', 'pending']);
+  assert.deepEqual(applied, ['WETH']);
+});
+
+test('switching autopilot off during the locked combination replay leaves the proposal pending', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nunchi-review-'));
+  const { completer } = fakeCompleter([output([{ asset: 'WETH', reason: text('tune'), changes: { clipUsdt: 30 } }])]);
+  const reviewer = createReviewer({ dir, createCompleter: () => completer });
+  let replays = 0;
+  const { deps, applied } = fakeDeps({ backtest: async () => {
+    if (++replays === 2) await reviewer.setAutopilot(false);
+    return comparison();
+  } });
+  reviewer.attach(deps);
+  await reviewer.setAutopilot(true);
+  assert.equal((await reviewer.run())?.proposals[0].status, 'pending');
+  assert.deepEqual(applied, []);
+});
+
+test('same-asset proposals that pass individually stay pending when their combined replay fails', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nunchi-review-'));
+  const { completer } = fakeCompleter([output([
+    { asset: 'WETH', reason: text('cooldown'), changes: { cooldownMinutes: 30 } },
+    { asset: 'WETH', reason: text('clip'), changes: { clipUsdt: 30 } },
+  ])]);
+  const reviewer = createReviewer({ dir, createCompleter: () => completer });
+  const config = { ...AUTO_GAP_DEFAULTS, enabled: true };
+  const { deps, applied } = fakeDeps({ backtest: (asset, changes) =>
+    compareAutoGap(asset, config, { ...config, ...changes }, join(ENGINE_DIR, '..', 'research', 'data')) });
+  reviewer.attach(deps);
+  await reviewer.setAutopilot(true);
+  const review = await reviewer.run();
+  assert.ok(review);
+  assert.deepEqual(review.proposals.map(p => p.backtest?.deltaTotalUsdt.toFixed(2)), ['-0.33', '2.26']);
+  for (const proposal of review.proposals) {
+    assert.equal(proposal.replayGate, 'passed');
+    assert.equal(proposal.combinedReplayDeltaUsdt?.toFixed(2), '-1.13');
+    assert.equal(proposal.replayBlockedAutopilot, true);
+    assert.equal(proposal.status, 'pending');
+  }
+  assert.deepEqual(applied, []);
+  const restarted = createReviewer({ dir, createCompleter: () => null });
+  assert.deepEqual((await restarted.latest()).review?.proposals, review.proposals);
+});
+
+test('passing individual replays cannot authorize a combination whose replay is unavailable', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nunchi-review-'));
+  const { completer } = fakeCompleter([output([
+    { asset: 'WETH', reason: text('cooldown'), changes: { cooldownMinutes: 30 } },
+    { asset: 'WETH', reason: text('clip'), changes: { clipUsdt: 30 } },
+  ])]);
+  const { deps, applied } = fakeDeps({ backtest: async (_, changes) => {
+    if (changes.cooldownMs && changes.clipUsdt) throw new Error('replay unavailable');
+    return comparison();
+  } });
+  const reviewer = createReviewer({ dir, createCompleter: () => completer });
+  reviewer.attach(deps);
+  await reviewer.setAutopilot(true);
+  const proposals = (await reviewer.run())!.proposals;
+  assert.equal(proposals.length, 2);
+  assert.ok(proposals.every(p => p.replayGate === 'passed' && p.status === 'pending' &&
+    p.replayBlockedAutopilot && p.combinedReplayDeltaUsdt === null));
+  assert.deepEqual(applied, []);
+});
+
+test('a pure disable keeps its loss-making replay visible and can auto-apply', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nunchi-review-'));
+  const { completer } = fakeCompleter([output([{ asset: 'WETH', reason: text('off'), changes: { enabled: false } }])]);
+  const reviewer = createReviewer({ dir, createCompleter: () => completer });
+  const { deps, applied } = fakeDeps({ backtest: async () => comparison(-5) });
+  reviewer.attach(deps);
+  await reviewer.setAutopilot(true);
+  const proposal = (await reviewer.run())!.proposals[0];
+  assert.deepEqual([proposal.replayGate, proposal.backtest?.deltaTotalUsdt, proposal.status], ['failed', -5, 'auto_applied']);
+  assert.equal(proposal.replayBlockedAutopilot, undefined);
+  assert.deepEqual(applied, [['WETH', { enabled: false }]]);
 });
 
 test('missing keys, provider errors and invalid output are reported without a review', async () => {

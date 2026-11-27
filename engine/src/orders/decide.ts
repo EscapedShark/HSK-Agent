@@ -1,6 +1,6 @@
 import type { Asset } from '../config.ts';
 import {
-  BPS_SCALE, clipAmountRaw, clipNotionalUsdt, edgeBps, effectivePrice, positivePrice,
+  BPS_SCALE, clipAmountRaw, clipNotionalUsdt, edgeBps, effectivePrice, maxPremiumWorstEdgeBps, positivePrice,
   thresholdOutputRaw, usdtToRaw,
 } from './amounts.ts';
 import {
@@ -59,20 +59,25 @@ export function createSmartOrder(args: NewSmartOrder): SmartOrder {
     }
   }
   const {
-    side, targetEdgeBps = defaults.targetEdgeBps,
+    side, maxPremiumPct, targetEdgeBps = defaults.targetEdgeBps,
     worstEdgeBps = defaults.worstEdgeBps, urgencyStartFraction = defaults.urgencyStartFraction,
     clipMinUsdt = defaults.clipMinUsdt, clipMaxUsdt = defaults.clipMaxUsdt,
     forceCompleteAtDeadline = defaults.forceCompleteAtDeadline,
   } = args;
   // Until the condition triggers, the deadline is the condition's expiry; the trigger then sets a fresh window.
   const deadlineMs = trigger?.expiresAtMs ?? args.deadlineMs ?? args.createdAtMs + defaults.durationMs;
+  if (maxPremiumPct !== undefined && (!Number.isFinite(maxPremiumPct) || maxPremiumPct < 0 ||
+    side !== 'buy' || maxPremiumWorstEdgeBps(side, maxPremiumPct) !== worstEdgeBps)) {
+    throw new RangeError('Invalid buy premium or inconsistent worst edge.');
+  }
   if (!validTimestamp(deadlineMs) || deadlineMs <= args.createdAtMs ||
     !Number.isFinite(targetEdgeBps) || !Number.isFinite(worstEdgeBps) || worstEdgeBps <= -Number(BPS_SCALE) ||
     targetEdgeBps < worstEdgeBps || !(urgencyStartFraction >= 0 && urgencyStartFraction <= 1)) {
     throw new RangeError('Invalid deadline, execution edge bounds or urgency fraction.');
   }
   return { ...initialState(args, clipMinUsdt, clipMaxUsdt), kind: 'smart', side, deadlineMs,
-    targetEdgeBps, worstEdgeBps, urgencyStartFraction, forceCompleteAtDeadline, ...(trigger ? { trigger: { ...trigger } } : {}) };
+    targetEdgeBps, worstEdgeBps, urgencyStartFraction, forceCompleteAtDeadline,
+    ...(maxPremiumPct === undefined ? {} : { maxPremiumPct }), ...(trigger ? { trigger: { ...trigger } } : {}) };
 }
 
 export function createStopOrder(args: NewStopOrder): StopOrder {
@@ -249,11 +254,12 @@ export async function decide(order: Order, snapshot: Snapshot, quotes: QuoteProv
       continue;
     }
     bestEdge = Math.max(bestEdge ?? -Infinity, edge);
-    const [requiredOut, requiredScale] = thresholdOutputRaw(order.asset, order.side, amountInRaw, refMid, threshold);
+    const buyPremium = order.kind === 'smart' && finalAttempt ? order.maxPremiumPct : undefined;
+    const [requiredOut, requiredScale] = thresholdOutputRaw(order.asset, order.side, amountInRaw, refMid, threshold, buyPremium);
     // Compare in raw units so a quote exactly at the threshold does not fail on floating-point rounding.
     if (expectedOutRaw * requiredScale < requiredOut) continue;
 
-    const thresholdFloor = requiredOut / requiredScale;
+    const thresholdFloor = (requiredOut + (buyPremium === undefined ? 0n : requiredScale - 1n)) / requiredScale;
     const slippageFloor = expectedOutRaw * (BPS_SCALE - BigInt(DECISION_DEFAULTS.quoteSlippageBps)) / BPS_SCALE;
     const minAmountOutRaw = thresholdFloor > slippageFloor ? thresholdFloor : slippageFloor;
     const urgentStop = order.kind === 'stop';

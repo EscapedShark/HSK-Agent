@@ -38,3 +38,12 @@ test("an archive without recorded liquidity stays one segment even when short or
   assert.deepEqual(usableSegments([]), []);
   assert.deepEqual(usableSegments([sample(0), legacy[0], sample(2)], { minDays: 0 }), [[sample(0)], [sample(2)]]);
 });
+
+test("missing observations break usable segments at more than 1.5 sampling intervals", () => {
+  const eightDays = 8 * 24 * 6;
+  assert.deepEqual(usableSegments([sample(0), sample(eightDays)]), []);
+
+  // Infer a 20-minute cadence. A 30-minute gap is allowed, a 40-minute gap splits the run.
+  const rows = [0, 2, 4, 7, 11, 13].map(slot => sample(slot));
+  assert.deepEqual(usableSegments(rows, { minDays: 0 }), [rows.slice(0, 4), rows.slice(4)]);
+});

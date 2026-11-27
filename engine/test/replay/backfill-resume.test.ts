@@ -99,6 +99,23 @@ test("extending exchange coverage preserves the selected reference", async t => 
   assert.ok(extended.coverage["HSK_mexc.csv"].rows > manifest.coverage["HSK_mexc.csv"].rows);
 });
 
+test("a missing exchange manifest is rebuilt with the reference saved in the checkpoint", async t => {
+  const dir = await output(t);
+  const through = START + 600;
+  await backfillHistory(options(dir, through), fixture);
+  const path = join(dir, "cex/intervals.json");
+  const manifest = JSON.parse(await readFile(path, "utf8"));
+  manifest.references = { WHSK: "HSK_mexc.csv" };
+  await writeFile(path, JSON.stringify(manifest));
+  // Adopt the reference on resume, even when the existing checkpoint needs no new rows.
+  await backfillHistory(options(dir, through, "onchain"), noRequests);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, "progress.json"), "utf8")).references, manifest.references);
+  await unlink(path);
+  await backfillHistory(options(dir, through, "onchain"), noRequests);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), manifest);
+  assert.deepEqual((await loadResearchSamples(dir, ["WHSK"])).WHSK.map(sample => sample.refMid), [100, 100]);
+});
+
 test("recovery finishes a partial CSV append and retains the fully written sibling without fetching either range", async t => {
   const dir = await output(t);
   // Seed the output with both completed chain files.

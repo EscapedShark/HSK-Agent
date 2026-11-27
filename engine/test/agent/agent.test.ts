@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -9,6 +10,9 @@ import type { AgentBackend } from "../../src/agent/index.ts";
 import { createOpenAIClient } from "../../src/agent/openai.ts";
 import type { AssistantMessage, ChatMessage } from "../../src/agent/openai.ts";
 import { DRAFT_REMINDER, DRAFT_REMINDER_EN, DRAFT_REMINDER_KO, detectLanguage, writesChinese } from "../../src/agent/prompt.ts";
+import { createReviewer } from "../../src/agent/review.ts";
+import { createReviewRoutes } from "../../src/api/review.ts";
+import { HIDDEN } from "../../src/agent/redact.ts";
 
 const API_KEY = "test-only-key-for-hsk-agent";
 const BASE_URL = "https://fake.local/v1";
@@ -87,6 +91,24 @@ test("validated tool arguments reach the backend and each result feeds the next 
   assert.match((await agent.chat("market", "看看行情和等待概率")).reply, /75%/);
   assert.deepEqual(calls, ["WETH", estimateArgs]);
   assert.equal(api.requests.length, 3);
+});
+
+test("chat requires an explicit cancel word in the latest user message before dispatch", async () => {
+  const ids: string[] = [];
+  const backend = fakeBackend({ cancelOrder: async id => { ids.push(id); return { status: "cancelled" }; } });
+  const api = model((_request, i) => i % 2 === 0 ? call("cancel", "cancel_order", { order_id: "order-1" }) : reply("OK"));
+  const agent = createAgent({ backend, fetch: api.fetch });
+  for (const [text, allowed] of [
+    ["Can you list my orders?", false], ["CANCEL order-1", true], ["Show uncancelled orders", false],
+    ["取消订单", true], ["撤销订单", true], ["撤单", true], ["주문 취소", true], ["Show that order", false],
+  ] as const) {
+    const before = ids.length;
+    await agent.chat("same-session", text);
+    const data = lastToolResult(api.requests.at(-1)!).data;
+    if (allowed) assert.equal(data.status, "cancelled");
+    else assert.match(data.error, /confirm/);
+    assert.equal(ids.length, before + Number(allowed));
+  }
 });
 
 test("the default cap executes at most six calls and requests a tool-free final answer", async () => {
@@ -261,6 +283,29 @@ test("both directions redact credentials in requests, tool results, memory and t
   assert.match(stdout, /敏感信息已隐藏/);
   assert.match(stdout, /后续回复/);
   for (const value of [SEED, PRIVATE_KEY, API_KEY]) assert.equal(stdout.includes(value), false);
+});
+
+test("a successful structured review redacts echoed credentials before responding and persisting", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "hsk-review-redact-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const echoed = { en: `Echo ${API_KEY}`, zh: API_KEY, ko: API_KEY };
+  const api = model(() => reply(JSON.stringify({ headline: echoed, riskLevel: "watch", observations: [echoed],
+    proposals: [{ asset: "WETH", reason: echoed, changes: { enabled: false } }] })));
+  const reviewer = createReviewer({ dir, createCompleter: () => createOpenAIClient({ fetch: api.fetch }) });
+  reviewer.attach({ probe: () => ({ nowMs: 0, fillCount: 0, assets: {} }), snapshot: async () => ({ evidence: "shadow" }),
+    settings: () => null, withState: work => work(), applyLocked: async () => assert.fail("unexpected apply") });
+  const response = await createReviewRoutes(reviewer)("/api/agent/reviews/run")!.run({}) as Awaited<ReturnType<typeof reviewer.latest>>;
+  const review = response.review;
+  assert.ok(review);
+  for (const value of [review.headline, review.observations[0], review.proposals[0].reason]) {
+    assert.deepEqual(value, { en: `Echo ${HIDDEN}`, zh: HIDDEN, ko: HIDDEN });
+  }
+  const log = await readFile(join(dir, "reviews.jsonl"), "utf8");
+  assert.ok(!log.includes(API_KEY));
+  assert.deepEqual(JSON.parse(log).review, review);
+  await writeFile(join(dir, "reviews.jsonl"), log.replaceAll(HIDDEN, API_KEY));
+  const restarted = createReviewer({ dir, createCompleter: () => createOpenAIClient({ fetch: api.fetch }) });
+  assert.deepEqual((await restarted.latest()).review, review);
 });
 
 test("transport failures and API error bodies never surface the API key in errors", async () => {

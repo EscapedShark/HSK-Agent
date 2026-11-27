@@ -161,6 +161,7 @@ export function createAgent({ backend, fetch, timeoutMs, maxToolIterations = 6 }
         reply = `${reply}\n\n${draftReminderFor(language)}`;
       }
       if (input.found) reply = `${MESSAGES.secret[language]}\n\n${reply}`;
+      reply = client.redact(reply).text;
       turn.push({ role: "assistant", content: reply });
       sessions.set(sessionId, [...prior, turn].slice(-MAX_MEMORY_TURNS));
       return { reply, language, artifacts };
@@ -174,9 +175,8 @@ export function createAgent({ backend, fetch, timeoutMs, maxToolIterations = 6 }
       } catch (error) {
         return finish(MESSAGES[error instanceof OpenAIError ? error.code : "unavailable"][language]);
       }
-      const content = message.content === null ? null : client.redact(message.content).text;
       const calls = message.tool_calls ?? [];
-      if (!calls.length) return finish(content ?? MESSAGES.unavailable[language]);
+      if (!calls.length) return finish(message.content ?? MESSAGES.unavailable[language]);
       if (calls.length > remaining) return finish(MESSAGES.toolLimit[language]);
       const ids = new Set(calls.map(call => call.id));
       if (ids.size !== calls.length || calls.some(call => usedIds.has(call.id))) return finish(MESSAGES.unavailable[language]);
@@ -184,12 +184,16 @@ export function createAgent({ backend, fetch, timeoutMs, maxToolIterations = 6 }
       remaining -= calls.length;
 
       const prepared = calls.map(call => prepareCall(call, client.redact));
+      const content = message.content === null ? null : client.redact(message.content).text;
       turn.push({ role: "assistant", content, tool_calls: prepared.map(call => call.safeCall) });
       for (const { safeCall, containsSecret, rawArguments } of prepared) {
         const { name } = safeCall.function;
         let result: JsonValue;
         try {
           if (containsSecret) throw new ToolInputError("工具参数包含疑似敏感凭证，已拒绝。");
+          if (name === "cancel_order" && !/\bcancel\b|取消|撤销|撤单|취소/i.test(input.text)) {
+            throw new ToolInputError("Ask the user to confirm the cancellation with an explicit cancel word.");
+          }
           const data = await dispatchTool(backend, name, rawArguments);
           const serialized = JSON.stringify(data, (_, value) => typeof value === "bigint" ? String(value) : value) ?? "null";
           result = redactJson(JSON.parse(serialized) as JsonValue, client.redact);

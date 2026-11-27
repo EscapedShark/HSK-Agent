@@ -1,4 +1,5 @@
 import { assetAmountAtPrice, edgeBps, effectivePrice, usdtToRaw } from "../orders/amounts.ts";
+import { REPLAY_DEFAULTS } from "../orders/config.ts";
 import { replayQuote } from "../orders/quotes.ts";
 import type { HistoricalSample } from "./data.ts";
 
@@ -28,16 +29,21 @@ export function usableSegments(
   samples: readonly HistoricalSample[], { sizeUsdt = 100, maxCostBps = 100, minDays = 7 }: CostOptions & { minDays?: number } = {},
 ): HistoricalSample[][] {
   if (!samples.length) return [];
-  if (samples.every(sample => sample.liquidity === undefined)) return [samples.slice()];
-  const minDurationMs = minDays * 86_400_000;
+  const legacy = samples.every(sample => sample.liquidity === undefined);
+  const minDurationMs = legacy ? 0 : minDays * 86_400_000;
+  const intervals = samples.slice(1).map((sample, i) => sample.timestampMs - samples[i].timestampMs)
+    .filter(gap => gap > 0).sort((a, b) => a - b);
+  // A single elapsed gap cannot establish a cadence. Use the archive default in that case.
+  const intervalMs = intervals.length < 2 ? REPLAY_DEFAULTS.chainSampleIntervalMs : intervals[Math.floor((intervals.length - 1) / 2)];
   const segments: HistoricalSample[][] = [];
   let start = 0;
   for (let end = 0; end <= samples.length; end++) {
-    if (end < samples.length && isUsableSample(samples[end], { sizeUsdt, maxCostBps })) continue;
+    const usable = end < samples.length && (legacy || isUsableSample(samples[end], { sizeUsdt, maxCostBps }));
+    if (usable && (end === 0 || samples[end].timestampMs - samples[end - 1].timestampMs <= 1.5 * intervalMs)) continue;
     if (end > start && samples[end - 1].timestampMs - samples[start].timestampMs >= minDurationMs) {
       segments.push(samples.slice(start, end));
     }
-    start = end + 1;
+    start = usable ? end : end + 1;
   }
   return segments;
 }

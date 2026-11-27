@@ -359,6 +359,7 @@ interface Progress {
   version: 1;
   from: number;
   intervalSeconds: number;
+  references?: Partial<Record<Asset, string>>;
   files: Record<string, FileProgress>;
 }
 interface Append {
@@ -415,7 +416,7 @@ function exchangeManifest(progress: Progress) {
     const { rows, firstOpen, lastOpen } = progress.files[cexPath(f)];
     return [f, { rows, firstOpen: firstOpen ?? null, lastOpen: lastOpen ?? null }];
   }));
-  return { files, coverage };
+  return { files, coverage, references: progress.references };
 }
 
 /** Finish precisely the missing suffix, even if the previous process died mid-row. */
@@ -445,8 +446,9 @@ async function applyPending(out: string, pending: Pending) {
   }
   if (pending.writes.some(w => w.file.startsWith("cex/"))) {
     const path = join(out, "cex/intervals.json");
-    const existing = await readJson<{ references?: Partial<Record<Asset, string>> }>(path);
-    await atomicJson(path, { ...exchangeManifest(pending.progress), references: existing?.references });
+    const existing = await readJson<Pick<Progress, "references">>(path);
+    if (existing) pending.progress.references = existing.references;
+    await atomicJson(path, exchangeManifest(pending.progress));
   }
   await atomicJson(join(out, "progress.json"), pending.progress);
   await unlink(join(out, "pending.json"));
@@ -467,9 +469,14 @@ async function recover(out: string) {
     }
   }
   const path = join(out, "cex/intervals.json");
-  const manifest = await readJson(path);
+  const manifest = await readJson<Pick<Progress, "references">>(path);
   if (checkpoint && CEX_FILES.some(f => checkpoint.files[cexPath(f)])) {
     if (manifest === undefined) await atomicJson(path, exchangeManifest(checkpoint));
+    else if (JSON.stringify(manifest.references) !== JSON.stringify(checkpoint.references)) {
+      // The manifest owns the user's selection. Migrate existing checkpoints on resume.
+      checkpoint.references = manifest.references;
+      await atomicJson(join(out, "progress.json"), checkpoint);
+    }
   } else if (manifest !== undefined) {
     throw new Error("Existing exchange interval manifest does not match progress.json in " + out);
   }

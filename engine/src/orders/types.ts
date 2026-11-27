@@ -33,6 +33,7 @@ interface OrderState {
 export interface SmartOrderSettings {
   readonly targetEdgeBps: number;
   readonly worstEdgeBps: number;
+  readonly maxPremiumPct?: number;
   readonly urgencyStartFraction: number;
   readonly clipMaxUsdt: number;
   readonly clipMinUsdt: number;

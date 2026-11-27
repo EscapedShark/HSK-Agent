@@ -46,9 +46,8 @@ test('strict tool schemas expose exactly the permitted capabilities', () => {
   assert.deepEqual(market?.function.parameters.properties.asset.type, ['string', 'null']);
   assert.ok(market?.function.parameters.properties.asset.enum?.includes(null));
   const properties = (name: string) => TOOL_DEFINITIONS.find(tool => tool.function.name === name)!.function.parameters.properties;
-  const { enabled, ...parameters } = properties('propose_autogap_change');
-  assert.ok(enabled);
-  assert.deepEqual(properties('backtest_autogap'), parameters);
+  assert.ok(properties('propose_autogap_change').enabled);
+  assert.deepEqual(properties('backtest_autogap'), properties('propose_autogap_change'));
 });
 
 test('dispatch normalizes nullable arguments and preserves valid zero and false proposals', async () => {
@@ -65,7 +64,7 @@ test('dispatch normalizes nullable arguments and preserves valid zero and false 
     '{"asset":"WBTC","cooldown_minutes":30,"stop_loss_bps":200}'), { applied: false });
   assert.deepEqual(await dispatchTool(backend, 'get_ai_review', '{}'), { review: null });
   assert.deepEqual(await dispatchTool(backend, 'get_opportunities', '{}'), { opportunities: [] });
-  assert.deepEqual(await dispatchTool(backend, 'backtest_autogap', '{"asset":"WBTC","take_profit_edge_bps":0}'), { deltaTotalUsdt: 1 });
+  assert.deepEqual(await dispatchTool(backend, 'backtest_autogap', '{"asset":"WBTC","enabled":true,"take_profit_edge_bps":0}'), { deltaTotalUsdt: 1 });
 
   assert.deepEqual(calls, [
     ['getMarket', undefined],
@@ -76,7 +75,7 @@ test('dispatch normalizes nullable arguments and preserves valid zero and false 
     ['proposeAutoGapChange', { asset: 'WBTC', cooldown_minutes: 30, stop_loss_bps: 200 }],
     ['getAiReview', undefined],
     ['getOpportunities', undefined],
-    ['backtestAutoGap', { asset: 'WBTC', take_profit_edge_bps: 0 }],
+    ['backtestAutoGap', { asset: 'WBTC', enabled: true, take_profit_edge_bps: 0 }],
   ]);
 });
 
@@ -100,7 +99,7 @@ test('invalid tool names and malformed arguments never reach the backend', async
     ['propose_autogap_change', '{"asset":"WETH","stop_loss_bps":150.5}'],
     ['get_opportunities', '{"scan":true}'],
     ['backtest_autogap', '{"asset":"WETH"}'],
-    ['backtest_autogap', '{"asset":"WETH","enabled":false}'],
+    ['backtest_autogap', '{"asset":"WETH","enabled":"false"}'],
     ['backtest_autogap', '{"asset":"WETH","clip_usdt":60,"max_inventory_usdt":40}'],
     ['propose_limit_change', '{"max_buy_usdt":1}'],
     ['propose_limit_change', '{"max_swaps_per_day":1.5}'],

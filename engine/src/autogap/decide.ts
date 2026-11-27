@@ -91,7 +91,8 @@ export async function decideAutoGap(asset: Asset, state: AutoGapState, config: A
   const { block, refMid, poolMid, prevPoolMid } = snapshot;
   const entryThreshold = config.entryEdgeBps;
   const pause = (code: AutoGapWaitReason, message: string) => wait(entryThreshold, code, message);
-  if (!config.enabled) return pause('AUTO_GAP_DISABLED', 'Mode B is disabled for this asset.');
+  const disabled = () => pause('AUTO_GAP_DISABLED', 'New Mode B entries are disabled for this asset.');
+  if (!config.enabled && state.inventoryRaw === 0n) return disabled();
   if (asset !== snapshot.asset) return pause('SNAPSHOT_ASSET_MISMATCH', 'This market sample belongs to another asset.');
   if (!positivePrice(refMid)) return pause('REFERENCE_MISSING', 'A valid exchange reference is unavailable.');
   if (!snapshot.referenceReliable) return pause('REFERENCE_UNRELIABLE', 'The exchange reference is flagged as unreliable.');
@@ -137,6 +138,7 @@ export async function decideAutoGap(asset: Asset, state: AutoGapState, config: A
     if (takeProfit.action === 'sell') return takeProfit;
   }
 
+  if (!config.enabled) return disabled();
   const inventoryRoomRaw = assetAmountAtPrice(asset, usdtToRaw(config.maxInventoryUsdt), refMid) - state.inventoryRaw;
   if (inventoryRoomRaw <= 0n) return pause('INVENTORY_CAP_REACHED', 'The inventory is at or above its reference-valued cap.');
   const budgetRoomRaw = usdtToRaw(config.budgetUsdt) - state.costBasisUsdtRaw;

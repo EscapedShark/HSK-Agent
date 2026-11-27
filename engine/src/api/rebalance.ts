@@ -14,6 +14,7 @@ export type RebalanceSymbol = typeof REBALANCE_SYMBOLS[number];
 type Amounts = Record<RebalanceSymbol, number>;
 
 export const REBALANCE_DEFAULTS = { bandPct: 2, deadlineHours: 24, maxLegUsdt: 100_000 } as const;
+export const LIVE_HOLDINGS_ERROR = 'Live rebalances use executor contract balances. Omit user-supplied holdings.';
 
 function decimals(symbol: RebalanceSymbol) {
   return symbol === 'USDT' ? USDT.decimals : POOLS[symbol].token0.decimals;
