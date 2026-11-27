@@ -1,0 +1,62 @@
+{
+  "references": {
+    "WHSK": "HSK_mexc.csv"
+  },
+  "files": {
+    "ETH_binance.csv": [
+      {
+        "from": 1769770800,
+        "to": 1795759200,
+        "interval": "5m"
+      }
+    ],
+    "BTC_binance.csv": [
+      {
+        "from": 1769770800,
+        "to": 1795759200,
+        "interval": "5m"
+      }
+    ],
+    "HSK_gate.csv": [
+      {
+        "from": 1769770800,
+        "to": 1792839600,
+        "interval": "1h"
+      },
+      {
+        "from": 1792839600,
+        "to": 1795759200,
+        "interval": "5m"
+      }
+    ],
+    "HSK_mexc.csv": [
+      {
+        "from": 1769770800,
+        "to": 1795759200,
+        "interval": "5m"
+      }
+    ]
+  },
+  "coverage": {
+    "ETH_binance.csv": {
+      "rows": 86628,
+      "firstOpen": 1769770800,
+      "lastOpen": 1795758900
+    },
+    "BTC_binance.csv": {
+      "rows": 86628,
+      "firstOpen": 1769770800,
+      "lastOpen": 1795758900
+    },
+    "HSK_gate.csv": {
+      "rows": 16140,
+      "firstOpen": 1769770800,
+      "lastOpen": 1795758900
+    },
+    "HSK_mexc.csv": {
+      "rows": 86628,
+      "firstOpen": 1769770800,
+      "lastOpen": 1795758900
+    }
+  }
+}

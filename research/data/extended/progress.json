@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "from": 1769775459,
+  "intervalSeconds": 600,
+  "files": {
+    "onchain_10min.csv": {
+      "next": 1795759659,
+      "bytes": 5435667,
+      "rows": 43307
+    },
+    "small_pools_10min.csv": {
+      "next": 1770135459,
+      "bytes": 104798,
+      "rows": 600
+    }
+  }
+}
