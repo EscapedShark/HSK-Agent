@@ -1,0 +1,34 @@
+# secrets: never commit
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+keys/
+secrets/
+
+# node
+node_modules/
+dist/
+.vite/
+
+# foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/*/31337/
+contracts/broadcast/**/dry-run/
+*.recovery.lock
+
+# runtime data and logs
+engine/data/
+*.log
+
+# python
+__pycache__/
+.venv/
+
+# os / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

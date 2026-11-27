@@ -1,0 +1,74 @@
+{
+  "WETH": {
+    "poolCheapestVsBinance": [
+      {
+        "block": 30182039,
+        "unix": 1794711213,
+        "gapPct": -2.96
+      },
+      {
+        "block": 30181739,
+        "unix": 1794710613,
+        "gapPct": -2.85
+      },
+      {
+        "block": 30181439,
+        "unix": 1794710013,
+        "gapPct": -2.58
+      }
+    ],
+    "poolRichestVsBinance": [
+      {
+        "block": 30176339,
+        "unix": 1794699813,
+        "gapPct": 4.31
+      },
+      {
+        "block": 30173639,
+        "unix": 1794694413,
+        "gapPct": 4.37
+      },
+      {
+        "block": 30179039,
+        "unix": 1794705213,
+        "gapPct": 4.52
+      }
+    ]
+  },
+  "WBTC": {
+    "poolCheapestVsBinance": [
+      {
+        "block": 30459839,
+        "unix": 1795266813,
+        "gapPct": -4.68
+      },
+      {
+        "block": 30182039,
+        "unix": 1794711213,
+        "gapPct": -4.02
+      },
+      {
+        "block": 30459539,
+        "unix": 1795266213,
+        "gapPct": -4.0
+      }
+    ],
+    "poolRichestVsBinance": [
+      {
+        "block": 30422639,
+        "unix": 1795192413,
+        "gapPct": 4.63
+      },
+      {
+        "block": 30443939,
+        "unix": 1795235013,
+        "gapPct": 5.93
+      },
+      {
+        "block": 30443639,
+        "unix": 1795234413,
+        "gapPct": 6.21
+      }
+    ]
+  }
+}

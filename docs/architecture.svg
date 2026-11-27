@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1290 850" width="1290" height="850" font-family="'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrO" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#059669"/>
+    </marker>
+    <marker id="arrP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7C3AED"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1290" height="850" fill="#FFFFFF"/>
+
+  <!-- Title -->
+  <text x="40" y="44" font-size="22" font-weight="700" fill="#0F172A">HSK 智能执行 Agent：系统架构</text>
+  <text x="40" y="70" font-size="14" fill="#475569">链下引擎做决策，链上合约强制执行限额；AI 只负责提议，不能签名，也不能替用户确认</text>
+
+  <!-- Row 1: external sources -->
+  <rect x="40" y="90" width="330" height="80" rx="10" fill="#EEF2F7" stroke="#64748B" stroke-width="1.5"/>
+  <text x="56" y="116" font-size="15" font-weight="700" fill="#1E293B">交易所公开行情（只读）</text>
+  <text x="56" y="138" font-size="12.5" fill="#334155">Binance · HashKey Global · Gate</text>
+  <text x="56" y="157" font-size="12.5" fill="#334155">MEXC · KuCoin · Coinbase</text>
+
+  <rect x="910" y="90" width="330" height="80" rx="10" fill="#EEF2F7" stroke="#64748B" stroke-width="1.5"/>
+  <text x="926" y="116" font-size="15" font-weight="700" fill="#1E293B">HSK Chain 主网</text>
+  <text x="926" y="138" font-size="12.5" fill="#334155">HSKSwap 主池：WHSK / WETH / WBTC</text>
+  <text x="926" y="157" font-size="12.5" fill="#334155">QuoterV2 报价 · APRO 预言机</text>
+
+  <!-- Engine container -->
+  <rect x="40" y="200" width="1200" height="330" rx="14" fill="#F8FAFC" stroke="#334155" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="58" y="226" font-size="14" font-weight="700" fill="#0F172A">引擎 Engine（链下 · Node 24 / TypeScript · 在运行项目的电脑上）</text>
+
+  <!-- Row 2: pipeline -->
+  <g font-size="12.5" fill="#1E3A8A">
+    <rect x="60" y="245" width="160" height="78" rx="9" fill="#E0ECFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="74" y="271" font-size="15" font-weight="700">监控 Monitor</text>
+    <text x="74" y="292">池价 · 报价 · 行情</text>
+    <text x="74" y="311">每 5–10 秒一次</text>
+
+    <rect x="245" y="245" width="160" height="78" rx="9" fill="#E0ECFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="259" y="271" font-size="15" font-weight="700">参考价 Reference</text>
+    <text x="259" y="292">多家交易所中位数</text>
+    <text x="259" y="311">新鲜度 · 分歧检查</text>
+
+    <rect x="430" y="245" width="210" height="78" rx="9" fill="#E0ECFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="444" y="271" font-size="15" font-weight="700">订单 Orders</text>
+    <text x="444" y="292">智能执行 · 止损单</text>
+    <text x="444" y="311">定投 · 自动价差（B）</text>
+
+    <rect x="665" y="245" width="170" height="78" rx="9" fill="#E0ECFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="679" y="271" font-size="15" font-weight="700">决策 Decide</text>
+    <text x="679" y="292">门槛随时间放宽</text>
+    <text x="679" y="311">分笔 · 最低回收额</text>
+
+    <rect x="860" y="245" width="150" height="78" rx="9" fill="#E0ECFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="874" y="271" font-size="15" font-weight="700">风控 Risk</text>
+    <text x="874" y="292">日亏损 · 连续失败</text>
+    <text x="874" y="311">一键暂停</text>
+
+    <rect x="1035" y="245" width="185" height="78" rx="9" fill="#E0ECFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="1049" y="271" font-size="15" font-weight="700">执行 Executor</text>
+    <text x="1049" y="292">机器人密钥（.env）</text>
+    <text x="1049" y="311">先模拟，再发送</text>
+  </g>
+
+  <!-- Row 3: logs, evidence, API, AI -->
+  <g font-size="12.5" fill="#1E293B">
+    <rect x="60" y="380" width="160" height="78" rx="9" fill="#F1F5F9" stroke="#475569" stroke-width="1.5"/>
+    <text x="74" y="406" font-size="15" font-weight="700">日志 Logs</text>
+    <text x="74" y="427">行情 · 决策 · 成交</text>
+    <text x="74" y="446">JSONL 文件</text>
+
+    <rect x="245" y="380" width="210" height="78" rx="9" fill="#F1F5F9" stroke="#475569" stroke-width="1.5"/>
+    <text x="259" y="406" font-size="15" font-weight="700">证据 Evidence</text>
+    <text x="259" y="427">统计 · 历史回放</text>
+    <text x="259" y="446">执行报告 · 成交记分牌</text>
+
+    <rect x="480" y="380" width="190" height="78" rx="9" fill="#E0ECFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="494" y="406" font-size="15" font-weight="700">本地接口 API</text>
+    <text x="494" y="427">127.0.0.1:8787</text>
+    <text x="494" y="446">行情 · 订单 · 报告</text>
+
+    <rect x="695" y="380" width="235" height="78" rx="9" fill="#F3E8FF" stroke="#7C3AED" stroke-width="1.5"/>
+    <text x="709" y="406" font-size="15" font-weight="700" fill="#4C1D95">AI Agent（OpenAI）</text>
+    <text x="709" y="427" fill="#4C1D95">对话 · 解释 · 起草订单</text>
+    <text x="709" y="446" fill="#4C1D95">只能提议，不能签名或确认</text>
+  </g>
+
+  <!-- Row 4: people, web, contract -->
+  <g font-size="12.5">
+    <rect x="40" y="590" width="200" height="100" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+    <text x="56" y="618" font-size="15" font-weight="700" fill="#064E3B">用户</text>
+    <text x="56" y="642" fill="#065F46">网页上下单、对话</text>
+    <text x="56" y="662" fill="#065F46">点"确认"才会执行</text>
+
+    <rect x="270" y="590" width="290" height="100" rx="10" fill="#E0ECFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="286" y="618" font-size="15" font-weight="700" fill="#1E3A8A">网页仪表盘 Web</text>
+    <text x="286" y="642" fill="#1E3A8A">行情 · 订单 · 成交记分牌</text>
+    <text x="286" y="662" fill="#1E3A8A">对话窗口 · 连接 MetaMask</text>
+
+    <rect x="590" y="590" width="230" height="100" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+    <text x="606" y="618" font-size="15" font-weight="700" fill="#064E3B">所有者 Owner</text>
+    <text x="606" y="642" fill="#065F46">MetaMask（队友或你）</text>
+    <text x="606" y="662" fill="#065F46">改限额 · 暂停 · 提取</text>
+
+    <rect x="850" y="590" width="390" height="100" rx="10" fill="#FFF4E5" stroke="#D97706" stroke-width="1.8"/>
+    <text x="866" y="618" font-size="15" font-weight="700" fill="#7C2D12">AgentExecutor 合约（链上）</text>
+    <text x="866" y="642" fill="#7C2D12">白名单池子 · 单笔和每日上限 · 最低回收额</text>
+    <text x="866" y="662" fill="#7C2D12">TWAP 与预言机价格护栏 · 暂停 · 资金只能提给所有者</text>
+  </g>
+
+  <!-- Arrows: sources into monitor -->
+  <line x1="108" y1="170" x2="108" y2="243" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <polyline points="1000,170 1000,186 172,186 172,243" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <text x="520" y="181" font-size="11.5" fill="#475569">读取池价、报价、预言机（只读）</text>
+
+  <!-- Pipeline arrows -->
+  <line x1="220" y1="284" x2="243" y2="284" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <line x1="405" y1="284" x2="428" y2="284" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <line x1="640" y1="284" x2="663" y2="284" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <line x1="835" y1="284" x2="858" y2="284" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <line x1="1010" y1="284" x2="1033" y2="284" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <!-- Monitor to logs, logs to evidence to API -->
+  <line x1="140" y1="323" x2="140" y2="378" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <text x="148" y="356" font-size="11.5" fill="#475569">写日志</text>
+  <line x1="220" y1="419" x2="243" y2="419" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+  <line x1="455" y1="419" x2="478" y2="419" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <!-- API <-> Orders -->
+  <line x1="560" y1="380" x2="560" y2="325" stroke="#475569" stroke-width="1.8" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <text x="568" y="357" font-size="11.5" fill="#475569">下单 / 确认 / 状态</text>
+
+  <!-- API <-> AI -->
+  <line x1="670" y1="419" x2="693" y2="419" stroke="#7C3AED" stroke-width="1.8" marker-start="url(#arrP)" marker-end="url(#arrP)"/>
+  <text x="640" y="474" font-size="11.5" fill="#6D28D9">工具调用（查行情、估等待、起草订单）</text>
+
+  <!-- User <-> Web, Web <-> API -->
+  <line x1="240" y1="640" x2="268" y2="640" stroke="#475569" stroke-width="1.8" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <polyline points="415,590 415,548 575,548 575,460" fill="none" stroke="#475569" stroke-width="1.8" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <text x="424" y="542" font-size="11.5" fill="#475569">HTTP（本机）</text>
+
+  <!-- Executor -> Contract (on-chain tx) -->
+  <line x1="1127" y1="323" x2="1127" y2="588" stroke="#D97706" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrO)"/>
+  <text x="1135" y="560" font-size="11.5" fill="#B45309">execute 交易</text>
+  <text x="1135" y="576" font-size="11.5" fill="#B45309">（带最低回收额）</text>
+
+  <!-- Contract -> HSKSwap pools -->
+  <polyline points="1240,625 1264,625 1264,130 1242,130" fill="none" stroke="#D97706" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrO)"/>
+  <text x="1278" y="470" font-size="11.5" fill="#B45309" transform="rotate(-90 1278 470)">合约直接调用池子 swap</text>
+
+  <!-- Owner -> Contract -->
+  <line x1="820" y1="640" x2="848" y2="640" stroke="#059669" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrG)"/>
+
+  <!-- Legend -->
+  <g font-size="12.5" fill="#334155">
+    <text x="40" y="738" font-size="14" font-weight="700" fill="#0F172A">图例</text>
+    <line x1="40" y1="760" x2="90" y2="760" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+    <text x="100" y="764">数据流（链下）</text>
+    <line x1="230" y1="760" x2="280" y2="760" stroke="#D97706" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrO)"/>
+    <text x="290" y="764">链上交易（机器人密钥）</text>
+    <line x1="470" y1="760" x2="520" y2="760" stroke="#059669" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrG)"/>
+    <text x="530" y="764">所有者签名（MetaMask）</text>
+    <rect x="720" y="750" width="18" height="18" rx="4" fill="#F3E8FF" stroke="#7C3AED"/>
+    <text x="746" y="764">AI：不可信，只提议</text>
+    <rect x="900" y="750" width="18" height="18" rx="4" fill="#FFF4E5" stroke="#D97706"/>
+    <text x="926" y="764">链上强制执行</text>
+
+    <text x="40" y="806" font-size="13.5" font-weight="700" fill="#0F172A">信任层级：</text>
+    <text x="122" y="806" font-size="13.5">AI 提议 → 引擎校验（参考价、风控、额度）→ 先模拟 → 合约强制（白名单、上限、价格护栏）→ 所有者最终控制（暂停、提取）</text>
+  </g>
+</svg>

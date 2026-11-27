@@ -1,0 +1,17 @@
+{
+  "name": "hsk-market-monitor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "monitor": "node src/monitor.ts",
+    "monitor:once": "node src/monitor.ts --once",
+    "summary": "node src/summary.ts",
+    "serve": "node src/api/server.ts",
+    "shadow": "node src/runner/run.ts",
+    "shadow:once": "node src/runner/run.ts --once",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "viem": "2.58.7"
+  }
+}

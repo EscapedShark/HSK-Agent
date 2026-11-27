@@ -1,0 +1,114 @@
+{
+  "description": "Raw public ticker responses recorded 2026-11-26 for offline parser tests. Do not edit.",
+  "recordedAtUnix": 1795673326,
+  "sources": {
+    "binance_ETHUSDT": {
+      "url": "https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=ETHUSDT",
+      "rawBody": "{\"symbol\":\"ETHUSDT\",\"bidPrice\":\"1687.86000000\",\"bidQty\":\"2.97540000\",\"askPrice\":\"1687.87000000\",\"askQty\":\"130.41290000\"}",
+      "expected": {
+        "bid": 1687.86,
+        "ask": 1687.87,
+        "mid": 1687.8649999999998
+      }
+    },
+    "binance_BTCUSDT": {
+      "url": "https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=BTCUSDT",
+      "rawBody": "{\"symbol\":\"BTCUSDT\",\"bidPrice\":\"60616.00000000\",\"bidQty\":\"0.40087000\",\"askPrice\":\"60616.01000000\",\"askQty\":\"8.10854000\"}",
+      "expected": {
+        "bid": 60616.0,
+        "ask": 60616.01,
+        "mid": 60616.005000000005
+      }
+    },
+    "hashkey_ETHUSDT": {
+      "url": "https://api-glb.hashkey.com/quote/v1/ticker/bookTicker?symbol=ETHUSDT",
+      "rawBody": "[{\"s\":\"ETHUSDT\",\"b\":\"1689.93\",\"bq\":\"0.0142\",\"a\":\"1689.94\",\"aq\":\"0.0089\",\"t\":1795673325989}]",
+      "expected": {
+        "bid": 1689.93,
+        "ask": 1689.94,
+        "mid": 1689.935
+      }
+    },
+    "hashkey_BTCUSDT": {
+      "url": "https://api-glb.hashkey.com/quote/v1/ticker/bookTicker?symbol=BTCUSDT",
+      "rawBody": "[{\"s\":\"BTCUSDT\",\"b\":\"60605.19\",\"bq\":\"0.00025\",\"a\":\"60605.2\",\"aq\":\"0.0005\",\"t\":1795673326489}]",
+      "expected": {
+        "bid": 60605.19,
+        "ask": 60605.2,
+        "mid": 60605.195
+      }
+    },
+    "hashkey_HSKUSDT": {
+      "url": "https://api-glb.hashkey.com/quote/v1/ticker/bookTicker?symbol=HSKUSDT",
+      "rawBody": "[{\"s\":\"HSKUSDT\",\"b\":\"0.0786\",\"bq\":\"140.05\",\"a\":\"0.0788\",\"aq\":\"797.56\",\"t\":1795673327990}]",
+      "expected": {
+        "bid": 0.0786,
+        "ask": 0.0788,
+        "mid": 0.07869999999999999
+      }
+    },
+    "gate_ETH_USDT": {
+      "url": "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=ETH_USDT",
+      "rawBody": "[{\"currency_pair\":\"ETH_USDT\",\"last\":\"1687.8\",\"lowest_ask\":\"1687.8\",\"lowest_size\":\"38.7727\",\"highest_bid\":\"1687.79\",\"highest_size\":\"71.4914\",\"change_percentage\":\"1.8\",\"base_volume\":\"240873.4483\",\"quote_volume\":\"400358828.776421\",\"high_24h\":\"1729.9\",\"low_24h\":\"1609.05\"}]",
+      "expected": {
+        "bid": 1687.79,
+        "ask": 1687.8,
+        "mid": 1687.795
+      }
+    },
+    "gate_BTC_USDT": {
+      "url": "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT",
+      "rawBody": "[{\"currency_pair\":\"BTC_USDT\",\"last\":\"60605.8\",\"lowest_ask\":\"60611.5\",\"lowest_size\":\"2.353995\",\"highest_bid\":\"60611.4\",\"highest_size\":\"2.828584\",\"change_percentage\":\"2.39\",\"base_volume\":\"21313.741832\",\"quote_volume\":\"1265847206.6822116\",\"high_24h\":\"61633.8\",\"low_24h\":\"57300.1\"}]",
+      "expected": {
+        "bid": 60611.4,
+        "ask": 60611.5,
+        "mid": 60611.45
+      }
+    },
+    "gate_HSK_USDT": {
+      "url": "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=HSK_USDT",
+      "rawBody": "[{\"currency_pair\":\"HSK_USDT\",\"last\":\"0.07875\",\"lowest_ask\":\"0.07866\",\"lowest_size\":\"152\",\"highest_bid\":\"0.07858\",\"highest_size\":\"636\",\"change_percentage\":\"-3.24\",\"base_volume\":\"1135912\",\"quote_volume\":\"88718.65094\",\"high_24h\":\"0.08139\",\"low_24h\":\"0.07356\"}]",
+      "expected": {
+        "bid": 0.07858,
+        "ask": 0.07866,
+        "mid": 0.07862
+      }
+    },
+    "mexc_HSKUSDT": {
+      "url": "https://api.mexc.com/api/v3/ticker/bookTicker?symbol=HSKUSDT",
+      "rawBody": "{\"symbol\":\"HSKUSDT\",\"bidPrice\":\"0.07862\",\"bidQty\":\"140.04\",\"askPrice\":\"0.07866\",\"askQty\":\"317.91\"}",
+      "expected": {
+        "bid": 0.07862,
+        "ask": 0.07866,
+        "mid": 0.07863999999999999
+      }
+    },
+    "kucoin_HSK-USDT": {
+      "url": "https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=HSK-USDT",
+      "rawBody": "{\"code\":\"200000\",\"data\":{\"time\":1795664301991,\"sequence\":\"509836971\",\"price\":\"0.0792\",\"size\":\"218\",\"bestBid\":\"0.0786\",\"bestBidSize\":\"381.53\",\"bestAsk\":\"0.0787\",\"bestAskSize\":\"139.98\"}}",
+      "expected": {
+        "bid": 0.0786,
+        "ask": 0.0787,
+        "mid": 0.07865
+      }
+    },
+    "coinbase_ETH-USD": {
+      "url": "https://api.exchange.coinbase.com/products/ETH-USD/ticker",
+      "rawBody": "{\"ask\":\"1685.38\",\"bid\":\"1685.37\",\"volume\":\"167403.06647326\",\"trade_id\":858412622,\"price\":\"1685.52\",\"size\":\"0.00573272\",\"time\":\"2026-11-26T06:08:46.666783506Z\",\"rfq_volume\":\"461.416944\"}",
+      "expected": {
+        "bid": 1685.37,
+        "ask": 1685.38,
+        "mid": 1685.375
+      }
+    },
+    "coinbase_BTC-USD": {
+      "url": "https://api.exchange.coinbase.com/products/BTC-USD/ticker",
+      "rawBody": "{\"ask\":\"60526.1\",\"bid\":\"60526.09\",\"volume\":\"16177.29649945\",\"trade_id\":1148146694,\"price\":\"60526.09\",\"size\":\"0.00000004\",\"time\":\"2026-11-26T06:08:50.728688490Z\",\"rfq_volume\":\"343.427340\"}",
+      "expected": {
+        "bid": 60526.09,
+        "ask": 60526.1,
+        "mid": 60526.095
+      }
+    }
+  }
+}

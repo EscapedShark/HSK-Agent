@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title data-i18n="app.title">HSK 智能执行 Agent</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">HSK</span>
+        <h1 data-i18n="app.title">HSK 智能执行 Agent</h1>
+      </div>
+      <div class="header-actions">
+        <div class="engine-state" id="engine-state" data-state="waiting">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="engine-status" role="status" data-i18n="app.connecting">正在连接引擎</span>
+          <span id="engine-age" hidden></span>
+        </div>
+        <a class="button" href="#orders" data-i18n="orders.title">订单</a>
+        <a class="button" href="#chat" data-i18n="chat.title">对话</a>
+        <a class="button" href="#owner" data-i18n="owner.title">所有者面板</a>
+        <a class="button button-primary" href="#wallet" data-i18n="wallet.title">钱包</a>
+        <button class="button" id="language-toggle" type="button" data-i18n="language.toggle" aria-label="切换到英语" data-i18n-aria-label="language.switch">EN</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell dashboard">
+    <p class="mode-banner" id="execution-mode" role="status" data-i18n="execution.readingMode">正在读取执行模式</p>
+    <section aria-labelledby="market-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="market-title" data-i18n="market.title">实时行情</h2>
+          <p class="muted" data-i18n="market.subtitle">HSKSwap 池价与交易所参考价</p>
+        </div>
+        <span class="section-detail" data-i18n="market.refresh">每 5 秒刷新</span>
+      </div>
+      <div class="market-grid" id="markets"></div>
+    </section>
+
+    <section aria-labelledby="history-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="history-title" data-i18n="chart.title">24 小时偏离</h2>
+          <p class="muted" data-i18n="chart.subtitle">正值表示池价高于交易所参考价</p>
+        </div>
+        <span class="section-detail" data-i18n="chart.guides">参考线 ±50 / ±100 bps · UTC</span>
+      </div>
+      <div class="market-grid" id="charts"></div>
+    </section>
+
+    <section class="panel execution-panel" id="orders" aria-labelledby="orders-title">
+      <div class="section-heading"><h2 id="orders-title" data-i18n="orders.title">订单</h2></div>
+      <form id="order-form">
+        <fieldset class="order-fields" disabled>
+          <label><span data-i18n="order.type">类型</span>
+            <select name="kind">
+              <option value="smart" data-i18n="order.kind.smart">智能执行</option>
+              <option value="stop" data-i18n="order.kind.stop">止损</option>
+              <option value="dca" data-i18n="order.kind.dca">定投</option>
+            </select>
+          </label>
+          <label><span data-i18n="common.asset">资产</span>
+            <select name="asset">
+              <option value="WHSK">WHSK</option>
+              <option value="WETH" selected>WETH</option>
+              <option value="WBTC">WBTC</option>
+            </select>
+          </label>
+          <label><span data-i18n="common.side">方向</span>
+            <select name="side">
+              <option value="buy" data-i18n="order.side.buy">买入</option>
+              <option value="sell" data-i18n="order.side.sell">卖出</option>
+            </select>
+          </label>
+          <label><span id="order-amount-label" data-i18n="order.amount">金额（USDT）</span>
+            <input name="amountUsdt" type="number" min="20" max="100000" step="0.000001" value="50" required>
+          </label>
+          <label id="order-deadline-field"><span data-i18n="order.deadline">期限（小时）</span>
+            <input name="deadlineHours" type="number" min="0.25" max="168" step="any" value="24" required>
+          </label>
+          <label id="order-stop-field" hidden><span data-i18n="order.stopTrigger">止损触发价（USDT）</span>
+            <input name="triggerRefPrice" type="number" min="0.00000001" max="1000000000" step="any" disabled required>
+          </label>
+          <label><span id="order-premium-label" data-i18n="order.maxPremium">最多愿意多付 (%)</span>
+            <input name="maxPremium" type="number" min="0" max="10" step="0.01" value="0.30" required>
+          </label>
+          <button class="button button-primary" type="submit" data-i18n="order.generateDraft">生成草稿</button>
+        </fieldset>
+      </form>
+      <p class="execution-feedback" id="order-feedback" role="status" hidden></p>
+      <article class="execution-card draft-card" id="order-draft" aria-labelledby="draft-title" hidden>
+        <div class="card-heading">
+          <h3 id="draft-title" data-i18n="order.pendingDraft">待确认草稿</h3>
+          <span class="muted" id="draft-expiry"></span>
+        </div>
+        <p id="draft-description"></p>
+        <dl class="execution-metrics">
+          <div><dt data-i18n="order.expectedWait">预计等待</dt><dd id="draft-wait">—</dd></div>
+          <div><dt data-i18n="order.probability">成功概率</dt><dd id="draft-probability">—</dd></div>
+        </dl>
+        <p class="muted" id="draft-estimate-source"></p>
+        <div class="wallet-actions">
+          <button class="button button-primary" type="button" id="confirm-order" data-i18n="common.confirm">确认</button>
+          <button class="button" type="button" id="discard-draft" data-i18n="common.cancel">取消</button>
+        </div>
+      </article>
+      <div class="order-list">
+        <h3 data-i18n="order.list">活跃和近期订单</h3>
+        <div id="order-list"><p class="muted" data-i18n="order.reading">正在读取订单</p></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="autogap-title">
+      <div class="section-heading"><h2 id="autogap-title" data-i18n="autogap.title">自动价差</h2></div>
+      <div class="market-grid" id="autogap-cards"></div>
+    </section>
+
+    <section class="panel execution-panel" aria-labelledby="scoreboard-title">
+      <div class="section-heading">
+        <h2 id="scoreboard-title" data-i18n="scoreboard.title">成交记分牌</h2>
+        <span class="section-detail" id="scoreboard-total" role="status"></span>
+      </div>
+      <p class="muted" id="scoreboard-empty" data-i18n="scoreboard.reading">正在读取成交</p>
+      <div class="scoreboard-scroll" id="scoreboard-scroll" tabindex="0" aria-label="成交记录" data-i18n-aria-label="scoreboard.records" role="region" hidden>
+        <table class="scoreboard">
+          <thead>
+            <tr>
+              <th scope="col" data-i18n="scoreboard.time">成交时间</th><th scope="col" data-i18n="common.asset">资产</th><th scope="col" data-i18n="common.side">方向</th>
+              <th scope="col" data-i18n="scoreboard.exchangeEdge">相对交易所边际</th><th scope="col" data-i18n="scoreboard.edgeUsdt">边际（USDT）</th><th scope="col" data-i18n="common.reference">交易所参考价</th>
+              <th scope="col" data-i18n="common.oracle">APRO 预言机</th><th scope="col" data-i18n="scoreboard.fillType">成交类型</th><th scope="col" data-i18n="common.transaction">交易</th>
+            </tr>
+          </thead>
+          <tbody id="scoreboard-fills"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="panel execution-panel" id="chat" aria-labelledby="chat-title">
+        <div class="section-heading"><h2 id="chat-title" data-i18n="chat.title">对话</h2></div>
+        <p class="muted chat-notice" data-i18n="chat.notice">AI 只能起草，确认必须由你点击</p>
+        <ol class="chat-messages" id="chat-messages" aria-label="对话消息" data-i18n-aria-label="chat.messages" aria-live="polite"></ol>
+        <form id="chat-form" class="chat-form">
+          <label for="chat-message" data-i18n="chat.message">消息</label>
+          <textarea id="chat-message" rows="2" maxlength="4000" autocomplete="off" spellcheck="false" required></textarea>
+          <p class="chat-warning" id="chat-warning" role="alert" hidden data-i18n="chat.secretWarning">检测到疑似助记词或私钥，发送已阻止。请清除这段文字，切勿分享助记词或私钥。</p>
+          <button class="button button-primary" id="chat-send" type="submit" data-i18n="chat.send">发送</button>
+        </form>
+        <p class="execution-feedback" id="chat-status" role="status" hidden></p>
+      </section>
+      <section class="panel wallet-panel" id="wallet" aria-labelledby="wallet-title">
+        <div class="wallet-heading">
+          <div>
+            <h2 id="wallet-title" data-i18n="wallet.title">钱包</h2>
+            <p id="wallet-account" class="wallet-account muted" data-i18n="wallet.disconnected">尚未连接</p>
+          </div>
+          <button class="button button-primary" id="connect-wallet" type="button" data-i18n="common.connectWallet">连接 MetaMask</button>
+        </div>
+        <dl class="wallet-details">
+          <div><dt data-i18n="wallet.currentNetwork">当前网络</dt><dd id="wallet-network">—</dd></div>
+          <div><dt data-i18n="wallet.chainId">链 ID</dt><dd id="wallet-chain">—</dd></div>
+          <div><dt data-i18n="wallet.hskBalance">HSK 余额</dt><dd id="hsk-balance">—</dd></div>
+          <div><dt data-i18n="wallet.usdtBalance">USDT 余额</dt><dd id="usdt-balance">—</dd></div>
+        </dl>
+        <div class="wallet-actions">
+          <button class="button" id="add-mainnet" type="button" disabled data-i18n="wallet.addMainnet">添加 HSK 主网</button>
+          <button class="button" id="add-testnet" type="button" disabled data-i18n="wallet.addTestnet">添加 HSK 测试网</button>
+          <button class="button" id="switch-mainnet" type="button" disabled data-i18n="wallet.switchMainnet">切换到主网</button>
+          <button class="button" id="switch-testnet" type="button" disabled data-i18n="wallet.switchTestnet">切换到测试网</button>
+          <button class="button" id="watch-usdt" type="button" disabled data-i18n="wallet.watchUsdt">在 MetaMask 显示 USDT</button>
+        </div>
+        <div class="wallet-notices">
+          <p id="wallet-network-note" class="muted" role="status" hidden></p>
+          <p id="wallet-feedback" role="status" hidden></p>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel execution-panel" id="owner" aria-labelledby="owner-title">
+      <div class="section-heading">
+        <h2 id="owner-title" data-i18n="owner.title">所有者面板</h2>
+        <div class="wallet-actions">
+          <button class="button" id="owner-refresh" type="button" data-i18n="owner.refresh">刷新合约状态</button>
+          <button class="button button-primary" id="owner-connect" type="button" disabled data-i18n="common.connectWallet">连接 MetaMask</button>
+          <button class="button" id="owner-switch" type="button" hidden data-i18n="owner.switch">切换到合约网络</button>
+        </div>
+      </div>
+      <p class="execution-feedback" id="owner-status" role="status" data-i18n="owner.readingContract">正在读取合约状态</p>
+      <div id="owner-contract" hidden>
+        <dl class="wallet-details owner-details">
+          <div><dt data-i18n="owner.contract">合约</dt><dd id="owner-address"></dd></div>
+          <div><dt data-i18n="owner.network">网络</dt><dd id="owner-network"></dd></div>
+          <div><dt data-i18n="owner.owner">所有者</dt><dd id="owner-account"></dd></div>
+          <div><dt data-i18n="owner.operator">操作员</dt><dd id="owner-operator"></dd></div>
+          <div><dt data-i18n="owner.tradingStatus">链上交易状态</dt><dd id="owner-paused"></dd></div>
+          <div><dt data-i18n="owner.connectedWallet">已连接钱包</dt><dd id="owner-wallet">—</dd></div>
+        </dl>
+        <div class="wallet-actions">
+          <button class="button" id="owner-pause" type="button" disabled data-i18n="owner.pause">暂停交易</button>
+        </div>
+        <div class="owner-forms">
+          <form class="execution-card" id="owner-limits" aria-labelledby="owner-limits-title">
+            <h3 id="owner-limits-title" data-i18n="owner.limits">每日限额</h3>
+            <fieldset class="order-fields" disabled>
+              <label><span data-i18n="owner.dailyFills">每日成交笔数</span><input name="swaps" inputmode="numeric" maxlength="78" required></label>
+              <label><span data-i18n="owner.dailyVolume">每日成交额（USDT）</span><input name="notional" inputmode="decimal" maxlength="79" required></label>
+              <button class="button" type="submit" data-i18n="owner.editLimits">修改每日限额</button>
+            </fieldset>
+          </form>
+          <form class="execution-card" id="owner-pools" aria-labelledby="owner-pools-title">
+            <h3 id="owner-pools-title" data-i18n="owner.poolSettings">池配置</h3>
+            <p class="muted" id="owner-pool-empty" hidden data-i18n="owner.noPools">此网络没有预设池。</p>
+            <fieldset class="order-fields" disabled>
+              <label><span data-i18n="owner.pool">池</span><select name="pool"></select></label>
+              <label><span id="owner-asset-cap" data-i18n="owner.sellCap">单笔卖出上限</span><input name="assetCap" inputmode="decimal" maxlength="79" required></label>
+              <label><span data-i18n="owner.buyCapUsdt">单笔买入上限（USDT）</span><input name="usdtCap" inputmode="decimal" maxlength="79" required></label>
+              <button class="button" name="save" type="submit" data-i18n="owner.editCaps">修改单笔上限</button>
+              <button class="button" name="enable" type="submit" data-i18n="owner.enablePool">启用池</button>
+              <button class="button" name="disable" type="submit" formnovalidate data-i18n="owner.disablePool">禁用池</button>
+            </fieldset>
+          </form>
+          <form class="execution-card" id="owner-deposit" aria-labelledby="owner-deposit-title">
+            <h3 id="owner-deposit-title" data-i18n="owner.deposit">存入代币</h3>
+            <fieldset class="order-fields" disabled>
+              <label><span data-i18n="owner.token">代币</span><select name="token"></select></label>
+              <label><span data-i18n="owner.depositAmount">存入数量</span><input name="amount" inputmode="decimal" maxlength="79" required></label>
+              <button class="button" type="submit" data-i18n="owner.depositFromWallet">从钱包存入合约</button>
+            </fieldset>
+            <p class="execution-feedback muted" id="owner-deposit-balance" role="status"></p>
+          </form>
+          <form class="execution-card" id="owner-withdraw" aria-labelledby="owner-withdraw-title">
+            <h3 id="owner-withdraw-title" data-i18n="owner.withdraw">提取代币</h3>
+            <fieldset class="order-fields" disabled>
+              <label class="owner-token-field"><span data-i18n="owner.tokenAddress">ERC-20 代币地址</span><input name="token" list="owner-token-list" maxlength="42" autocomplete="off" spellcheck="false" required></label>
+              <datalist id="owner-token-list"></datalist>
+              <label><span data-i18n="owner.withdrawAmount">提取数量</span><input name="amount" inputmode="decimal" maxlength="79" required disabled></label>
+              <button class="button" id="owner-read-balance" type="button" data-i18n="owner.readBalance">读取余额</button>
+              <button class="button" name="withdraw" type="submit" disabled data-i18n="owner.withdrawToOwner">提取到所有者</button>
+            </fieldset>
+            <p class="execution-feedback muted" id="owner-balance" role="status"></p>
+          </form>
+        </div>
+      </div>
+      <p class="execution-feedback" id="owner-feedback" role="status" hidden></p>
+      <p class="execution-feedback" id="owner-transaction" hidden><span data-i18n="owner.txHash">交易哈希</span> <a id="owner-tx-link" target="_blank" rel="noopener noreferrer"></a></p>
+      <dialog class="panel owner-dialog" id="owner-confirm" aria-labelledby="owner-confirm-title">
+        <form method="dialog">
+          <h3 id="owner-confirm-title" data-i18n="owner.review">核对所有者交易</h3>
+          <dl class="owner-review" id="owner-review"></dl>
+          <div class="wallet-actions">
+            <button class="button" value="cancel" autofocus data-i18n="common.cancel">取消</button>
+            <button class="button button-primary" value="approve" data-i18n="owner.continue">继续到 MetaMask</button>
+          </div>
+        </form>
+      </dialog>
+    </section>
+  </main>
+
+  <template id="market-template">
+    <article class="panel market-card">
+      <div class="card-heading">
+        <h3><span data-field="symbol"></span><span class="pair"> / USDT</span></h3>
+        <span class="gap" data-field="gap" data-i18n="market.gapEmpty">偏离 —</span>
+      </div>
+      <dl class="price-grid">
+        <div><dt data-i18n="market.poolPrice">池价</dt><dd data-field="pool">—</dd></div>
+        <div><dt data-i18n="common.reference">交易所参考价</dt><dd data-field="reference">—</dd></div>
+      </dl>
+      <dl class="edge-grid">
+        <div>
+          <dt><span data-i18n="market.buyEdge">买入划算度</span>
+            <span class="tip" tabindex="0" data-tip="buy" aria-label="买入划算度说明" data-i18n-aria-label="market.buyTipLabel"><span aria-hidden="true">?</span><span class="tooltip" role="tooltip" data-i18n="market.buyTip">以 100 USDT 在池中买入，正值表示成交价低于交易所参考价。</span></span>
+          </dt>
+          <dd data-field="buy">—</dd>
+        </div>
+        <div>
+          <dt><span data-i18n="market.sellEdge">卖出划算度</span>
+            <span class="tip" tabindex="0" data-tip="sell" aria-label="卖出划算度说明" data-i18n-aria-label="market.sellTipLabel"><span aria-hidden="true">?</span><span class="tooltip" role="tooltip" data-i18n="market.sellTip">按 100 USDT 估算卖出量，正值表示池中成交价高于交易所参考价。</span></span>
+          </dt>
+          <dd data-field="sell">—</dd>
+        </div>
+      </dl>
+      <dl class="oracle-row">
+        <div><dt data-i18n="common.oracle">APRO 预言机</dt><dd data-field="oracle">—</dd></div>
+        <div><dt data-i18n="market.oracleAge">预言机数据年龄</dt><dd data-field="oracle-age">—</dd></div>
+      </dl>
+      <div class="card-footer">
+        <span data-field="sources" title="本次记录中有报价的交易所数，包含缓存报价。" data-i18n-title="market.sourceTip" data-i18n="market.sourcesEmpty">报价来源 —</span>
+        <span data-field="age" data-i18n="market.waiting">等待行情</span>
+      </div>
+    </article>
+  </template>
+
+  <template id="chart-template">
+    <article class="panel chart-card">
+      <div class="card-heading">
+        <h3 data-field="symbol"></h3>
+        <span class="muted chart-unit" data-field="unit">bps</span>
+      </div>
+      <div class="chart-plot" data-field="plot"><p class="chart-empty" data-i18n="chart.reading">正在读取历史数据…</p></div>
+    </article>
+  </template>
+
+  <template id="autogap-template">
+    <article class="panel market-card autogap-card">
+      <div class="card-heading">
+        <h3 data-field="symbol"></h3>
+        <label class="autogap-switch">
+          <input type="checkbox" role="switch" data-field="enabled" disabled>
+          <span data-field="status" data-i18n="autoGap.waiting">等待配置</span>
+        </label>
+      </div>
+      <dl class="execution-metrics">
+        <div><dt data-i18n="autogap.inventory">库存</dt><dd data-field="inventory">—</dd></div>
+        <div><dt data-i18n="autogap.gapProfit">价差收益</dt><dd data-field="edge">—</dd></div>
+        <div><dt data-i18n="autogap.priceDrift">持仓涨跌</dt><dd data-field="drift">—</dd></div>
+      </dl>
+      <form data-field="form">
+        <fieldset class="autogap-fields" disabled>
+          <label><span data-i18n="autogap.entryThreshold">入场阈值（bps）</span><input name="entryEdgeBps" type="number" min="0" max="1000" step="1" required></label>
+          <label><span data-i18n="autogap.takeProfit">止盈阈值（bps）</span><input name="takeProfitEdgeBps" type="number" min="0" max="1000" step="1" required></label>
+          <label><span data-i18n="autogap.clip">单笔（USDT）</span><input name="clipUsdt" type="number" min="20" max="100" step="0.000001" required></label>
+          <label><span data-i18n="autogap.inventoryCap">库存上限（USDT）</span><input name="maxInventoryUsdt" type="number" min="20" max="100" step="0.000001" required></label>
+          <button class="button" type="submit" data-i18n="autogap.saveSettings">保存设置</button>
+        </fieldset>
+      </form>
+      <p class="execution-feedback" data-field="feedback" role="status" hidden></p>
+    </article>
+  </template>
+
+  <noscript><p class="shell" data-i18n="app.noScript">请启用 JavaScript 以查看实时行情和连接 MetaMask。</p></noscript>
+</body>
+</html>
