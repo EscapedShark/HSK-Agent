@@ -17,7 +17,7 @@
   <rect x="0" y="0" width="1290" height="850" fill="#FFFFFF"/>
 
   <!-- Title -->
-  <text x="40" y="44" font-size="22" font-weight="700" fill="#0F172A">HSK 智能执行 Agent：系统架构</text>
+  <text x="40" y="44" font-size="22" font-weight="700" fill="#0F172A">Nunchi：系统架构</text>
   <text x="40" y="70" font-size="14" fill="#475569">链下引擎做决策，链上合约强制执行限额；AI 只负责提议，不能签名，也不能替用户确认</text>
 
   <!-- Row 1: external sources -->

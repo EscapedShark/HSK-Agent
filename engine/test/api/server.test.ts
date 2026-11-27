@@ -220,7 +220,7 @@ test("static files have matching content types and cannot escape the web directo
   const index = await call("/");
   assert.equal(index.status, 200);
   assert.match(index.contentType, /^text\/html\b/);
-  assert.match(index.body, /HSK 智能执行 Agent/);
+  assert.match(index.body, /<title data-i18n="app.title">Nunchi<\/title>/);
   const styles = await call("/styles.css");
   assert.equal(styles.status, 200);
   assert.match(styles.contentType, /^text\/css\b/);

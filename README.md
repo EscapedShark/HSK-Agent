@@ -1,10 +1,14 @@
-# HSK Smart Execution Agent
+<img src="docs/brand/nunchi-logo.svg" alt="Nunchi logo" width="96" align="right">
 
-**An AI trading agent for HSK Chain that executes your trades at better prices than an immediate swap, using the lag between HSKSwap's main pools and centralized exchanges. Every trade goes through an on-chain contract that enforces hard limits.**
+# Nunchi
+
+**HSKSwap prices run hours behind the exchanges. Nunchi times your trades to that lag: it fills your orders when the pool is cheaper than the exchanges, and sells your stop-loss before the pool catches up. Every trade goes through an on-chain contract that enforces hard limits.**
+
+*Nunchi* (눈치) is Korean for knowing the right moment to act.
 
 Built for the HSK Chain Horizon Hackathon (Seoul), Track 1: AI Agent Trading. Pitch deck: `[deck link]` · Demo video: `[video link]`.
 
-> 中文简介：HSKSwap 主池的价格经常落后于交易所。这个 Agent 替你下单，等到池价比交易所划算时再分笔成交；交易所急跌时，它会在池价还没跟上之前替你止损。每笔交易都经过链上合约，受单笔和每日上限、最低回收额、TWAP 价格护栏约束。AI 只能起草订单，必须由你点击确认，它无法签名或发送交易。
+> 中文简介：Nunchi（눈치，韩语里"看准时机"的意思）是 HSK Chain 上的 AI 交易 Agent。HSKSwap 主池的价格经常落后于交易所。Nunchi 替你下单，等到池价比交易所划算时再分笔成交；交易所急跌时，它会在池价还没跟上之前替你止损。每笔交易都经过链上合约，受单笔和每日上限、最低回收额、TWAP 价格护栏约束。AI 只能起草订单，必须由你点击确认，它无法签名或发送交易。
 
 ---
 

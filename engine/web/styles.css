@@ -43,15 +43,10 @@ button { font: inherit; }
 
 .brand { gap: 0.75rem; }
 .brand-mark {
-  display: grid;
-  width: 43px;
-  height: 39px;
-  place-items: center;
+  display: block;
+  width: 40px;
+  height: 40px;
   border-radius: 9px;
-  background: var(--accent);
-  color: #1d1640;
-  font: 800 0.75rem/1 ui-monospace, Consolas, monospace;
-  letter-spacing: -0.04em;
 }
 
 h1 { font-size: clamp(1.05rem, 2vw, 1.3rem); font-weight: 730; }

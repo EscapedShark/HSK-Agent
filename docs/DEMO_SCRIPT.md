@@ -21,7 +21,7 @@
 
 ### 1. 开场（0:00–0:20）· 画面：实时行情卡片
 
-> This is HSK Smart Execution Agent, running on HSK Chain. HSKSwap’s main pools lag the big exchanges. Right now the WBTC pool is about **[2.6]** percent cheaper than Binance, and over fifteen days it was more than one percent off sixty-two percent of the time.
+> This is Nunchi, an AI trading agent on HSK Chain. Nunchi is Korean for knowing the right moment to act, and on HSK Chain that moment can be measured: HSKSwap’s main pools lag the big exchanges. Right now the WBTC pool is about **[2.6]** percent cheaper than Binance, and over fifteen days it was more than one percent off sixty-two percent of the time.
 
 ### 2. 问题与思路（0:20–0:45）· 画面：24 小时偏离曲线，然后架构图 `docs/architecture.svg`
 
@@ -57,6 +57,6 @@
 
 ## 上传
 
-- YouTube，可见性选"公开"或"不公开列出"。标题：`HSK Smart Execution Agent — HSK Chain Horizon Hackathon Seoul (Track 1)`。
+- YouTube，可见性选"公开"或"不公开列出"。标题：`Nunchi: an AI agent that trades HSKSwap's lag — HSK Chain Horizon Hackathon Seoul (Track 1)`。
 - 字幕：YouTube 会自动生成英文字幕，检查一遍即可。需要中文字幕时，把上面的旁白翻译后上传。
 - 把链接填进 DoraHacks 的 Build（见 `docs/SUBMISSION.md`）、README 和演示文稿第 1 页、第 10 页。
