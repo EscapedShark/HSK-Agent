@@ -26,7 +26,11 @@
         <a class="button" href="#chat" data-i18n="chat.title">对话</a>
         <a class="button" href="#owner" data-i18n="owner.title">所有者面板</a>
         <a class="button button-primary" href="#wallet" data-i18n="wallet.title">钱包</a>
-        <button class="button" id="language-toggle" type="button" data-i18n="language.toggle" aria-label="切换到英语" data-i18n-aria-label="language.switch">EN</button>
+        <div class="language-switch" role="group" aria-label="Language / 语言 / 언어">
+          <button class="button" type="button" data-lang="en" lang="en" aria-pressed="false">EN</button>
+          <button class="button" type="button" data-lang="zh-CN" lang="zh-CN" aria-pressed="false">中文</button>
+          <button class="button" type="button" data-lang="ko" lang="ko" aria-pressed="false">한국어</button>
+        </div>
       </div>
     </div>
   </header>
@@ -63,6 +67,9 @@
             <select name="kind">
               <option value="smart" data-i18n="order.kind.smart">智能执行</option>
               <option value="stop" data-i18n="order.kind.stop">止损</option>
+              <option value="trailing_stop" data-i18n="order.kind.trailing_stop">移动止损</option>
+              <option value="take_profit" data-i18n="order.kind.take_profit">止盈</option>
+              <option value="buy_dip" data-i18n="order.kind.buy_dip">抄底</option>
               <option value="dca" data-i18n="order.kind.dca">定投</option>
             </select>
           </label>
@@ -82,11 +89,14 @@
           <label><span id="order-amount-label" data-i18n="order.amount">金额（USDT）</span>
             <input name="amountUsdt" type="number" min="20" max="100000" step="0.000001" value="50" required>
           </label>
-          <label id="order-deadline-field"><span data-i18n="order.deadline">期限（小时）</span>
+          <label id="order-deadline-field"><span id="order-deadline-label" data-i18n="order.deadline">期限（小时）</span>
             <input name="deadlineHours" type="number" min="0.25" max="168" step="any" value="24" required>
           </label>
-          <label id="order-stop-field" hidden><span data-i18n="order.stopTrigger">止损触发价（USDT）</span>
+          <label id="order-stop-field" hidden><span id="order-trigger-label" data-i18n="order.stopTrigger">止损触发价（USDT）</span>
             <input name="triggerRefPrice" type="number" min="0.00000001" max="1000000000" step="any" disabled required>
+          </label>
+          <label id="order-trailing-field" hidden><span data-i18n="order.trailingPct">跟随距离（%）</span>
+            <input name="trailingPct" type="number" min="0.5" max="30" step="0.1" value="5" disabled required>
           </label>
           <label><span id="order-premium-label" data-i18n="order.maxPremium">最多愿意多付 (%)</span>
             <input name="maxPremium" type="number" min="0" max="10" step="0.01" value="0.30" required>
@@ -95,22 +105,10 @@
         </fieldset>
       </form>
       <p class="execution-feedback" id="order-feedback" role="status" hidden></p>
-      <article class="execution-card draft-card" id="order-draft" aria-labelledby="draft-title" hidden>
-        <div class="card-heading">
-          <h3 id="draft-title" data-i18n="order.pendingDraft">待确认草稿</h3>
-          <span class="muted" id="draft-expiry"></span>
-        </div>
-        <p id="draft-description"></p>
-        <dl class="execution-metrics">
-          <div><dt data-i18n="order.expectedWait">预计等待</dt><dd id="draft-wait">—</dd></div>
-          <div><dt data-i18n="order.probability">成功概率</dt><dd id="draft-probability">—</dd></div>
-        </dl>
-        <p class="muted" id="draft-estimate-source"></p>
-        <div class="wallet-actions">
-          <button class="button button-primary" type="button" id="confirm-order" data-i18n="common.confirm">确认</button>
-          <button class="button" type="button" id="discard-draft" data-i18n="common.cancel">取消</button>
-        </div>
-      </article>
+      <div class="order-list">
+        <h3 data-i18n="order.pendingDrafts">待确认草稿</h3>
+        <div id="pending-drafts"><p class="muted" data-i18n="order.reading">正在读取订单</p></div>
+      </div>
       <div class="order-list">
         <h3 data-i18n="order.list">活跃和近期订单</h3>
         <div id="order-list"><p class="muted" data-i18n="order.reading">正在读取订单</p></div>
@@ -140,6 +138,35 @@
           <tbody id="scoreboard-fills"></tbody>
         </table>
       </div>
+    </section>
+
+    <section class="panel execution-panel review-panel" id="review" aria-labelledby="review-title" hidden>
+      <div class="section-heading">
+        <h2 id="review-title" data-i18n="review.title">AI 复盘</h2>
+        <button class="button" id="review-run" type="button" disabled data-i18n="review.runNow">立即复盘</button>
+      </div>
+      <p class="muted review-subtitle" data-i18n="review.subtitle">每小时一次，交易所大幅波动、池子价差扩大或有新成交时也会触发。AI 读取行情、持仓和引擎的决定，解释原因并提出设置调整。买卖仍按规则执行，合约上限不会改变。</p>
+      <p class="section-detail" id="review-state" role="status"></p>
+      <div class="review-body" id="review-body" aria-live="polite"></div>
+      <label class="autogap-switch review-autopilot">
+        <input type="checkbox" role="switch" id="review-autopilot" disabled>
+        <span data-i18n="review.autopilot">限定范围内自动调整</span>
+      </label>
+      <p class="muted review-autopilot-help" id="review-autopilot-help"></p>
+      <p class="execution-feedback" id="review-feedback" role="status" hidden></p>
+    </section>
+
+    <section class="panel execution-panel" id="radar" aria-labelledby="radar-title">
+      <div class="section-heading">
+        <h2 id="radar-title" data-i18n="radar.title">机会雷达</h2>
+        <button class="button" id="radar-scan" type="button" disabled data-i18n="radar.scan">立即扫描</button>
+      </div>
+      <p class="section-detail" id="radar-state" role="status"></p>
+      <div id="radar-body" class="radar-body"></div>
+      <details id="radar-pools" hidden>
+        <summary id="radar-pool-count"></summary>
+        <div id="radar-pool-table"></div>
+      </details>
     </section>
 
     <div class="workspace-grid">
@@ -322,12 +349,15 @@
         <div><dt data-i18n="autogap.gapProfit">价差收益</dt><dd data-field="edge">—</dd></div>
         <div><dt data-i18n="autogap.priceDrift">持仓涨跌</dt><dd data-field="drift">—</dd></div>
       </dl>
+      <p class="muted autogap-reason" data-field="reason" role="status"></p>
       <form data-field="form">
         <fieldset class="autogap-fields" disabled>
           <label><span data-i18n="autogap.entryThreshold">入场阈值（bps）</span><input name="entryEdgeBps" type="number" min="0" max="1000" step="1" required></label>
           <label><span data-i18n="autogap.takeProfit">止盈阈值（bps）</span><input name="takeProfitEdgeBps" type="number" min="0" max="1000" step="1" required></label>
           <label><span data-i18n="autogap.clip">单笔（USDT）</span><input name="clipUsdt" type="number" min="20" max="100" step="0.000001" required></label>
           <label><span data-i18n="autogap.inventoryCap">库存上限（USDT）</span><input name="maxInventoryUsdt" type="number" min="20" max="100" step="0.000001" required></label>
+          <label><span data-i18n="autogap.stopLoss">止损（bps）</span><input name="stopLossBps" type="number" min="50" max="1000" step="1" required></label>
+          <label><span data-i18n="autogap.cooldown">冷却（分钟）</span><input name="cooldownMinutes" type="number" min="1" max="1440" step="1" required></label>
           <button class="button" type="submit" data-i18n="autogap.saveSettings">保存设置</button>
         </fieldset>
       </form>

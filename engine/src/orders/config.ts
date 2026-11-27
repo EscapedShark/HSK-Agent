@@ -20,6 +20,15 @@ export const STOP_ORDER_DEFAULTS = {
 
 export const DCA_PLAN_DEFAULTS = { periodMs: 24 * HOUR_MS, windowMs: 20 * HOUR_MS } as const;
 
+/** Take-profit and buy-the-dip: how long the condition stays armed, and the smart-execution window once it fires. */
+export const CONDITIONAL_ORDER_DEFAULTS = {
+  validForMs: 7 * 24 * HOUR_MS,
+  maxValidForMs: 30 * 24 * HOUR_MS,
+  windowMs: 12 * HOUR_MS,
+} as const;
+
+export const TRAILING_STOP_LIMITS = { minBps: 50, maxBps: 3000, defaultBps: 500 } as const;
+
 export const DECISION_DEFAULTS = {
   maxPoolJumpBps: 300,
   minFillIntervalMs: 10_000,

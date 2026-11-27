@@ -1,5 +1,5 @@
 import { EXECUTOR_OWNER_ABI, EXECUTOR_OWNER_SELECTORS } from './executor-abi.js';
-import { t } from './i18n.js';
+import { getLanguage, t } from './i18n.js';
 
 const MISSING = '—';
 const UINT256_LIMIT = 1n << 256n;
@@ -20,6 +20,11 @@ export function formatBps(value) {
   const magnitude = bpsNumber.format(Math.abs(value));
   const sign = magnitude === '0' ? '' : value < 0 ? '−' : '+';
   return `${sign}${magnitude} bps`;
+}
+
+export function formatSigned(value, maxFractionDigits = 2) {
+  if (!Number.isFinite(value)) return MISSING;
+  return new Intl.NumberFormat(getLanguage(), { maximumFractionDigits: maxFractionDigits, signDisplay: 'always' }).format(value);
 }
 
 export function normalizeChainId(chainId) {

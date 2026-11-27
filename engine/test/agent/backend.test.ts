@@ -99,16 +99,90 @@ test('market output selects the requested asset and retains the 100 USDT tier an
   });
 });
 
-test('strategy/limit proposals and address checks make no local HTTP calls', async () => {
+test('tools replay engine-unit changes, attach the comparison and skip replay for a switch alone', async () => {
+  const requests: unknown[] = [];
+  const comparison = { asset: 'WETH', current: { totalPnlUsdt: -2, sells: 2 }, proposed: { totalPnlUsdt: 1, sells: 4 },
+    deltaTotalUsdt: 3, period: { from: '2026-11-01', to: '2026-11-16', samples: 100 } };
+  const config = { enabled: false, entryEdgeBps: 80, takeProfitEdgeBps: 80, clipUsdt: 50, maxInventoryUsdt: 100,
+    cooldownMs: 60_000, stopLossBps: 300, budgetUsdt: 100 };
+  const backend = new HttpAgentBackend({ fetch: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    requests.push([init?.method, path, init?.body ? JSON.parse(init.body as string) : null]);
+    return Response.json(path.endsWith('/backtest') ? comparison : { WETH: { config } });
+  } });
+  assert.deepEqual(await backend.proposeAutoGapChange({
+    asset: 'WETH', enabled: true, clip_usdt: 30, cooldown_minutes: 30, stop_loss_bps: 200,
+  }), {
+    asset: 'WETH', applied: false,
+    current: { enabled: false, entryEdgeBps: 80, takeProfitEdgeBps: 80, clipUsdt: 50, maxInventoryUsdt: 100,
+      cooldownMs: 60_000, stopLossBps: 300 },
+    changes: { enabled: true, clipUsdt: 30, cooldownMs: 1_800_000, stopLossBps: 200 },
+    backtest: comparison,
+    summary: '自动价差设置提案。用户在界面点「应用」后才会生效。',
+  });
+  assert.equal((await backend.proposeAutoGapChange({ asset: 'WETH', enabled: false })).backtest, null);
+  assert.deepEqual(await backend.backtestAutoGap({ asset: 'WETH', cooldown_minutes: 4 }), comparison);
+  assert.deepEqual(requests, [
+    ['GET', '/api/autogap', null],
+    ['POST', '/api/autogap/WETH/backtest', { enabled: true, clipUsdt: 30, cooldownMs: 1_800_000, stopLossBps: 200 }],
+    ['GET', '/api/autogap', null],
+    ['POST', '/api/autogap/WETH/backtest', { cooldownMs: 240_000 }],
+  ]);
+
+  const offline = new HttpAgentBackend({ fetch: async () => { throw new Error('engine down'); } });
+  const proposal = await offline.proposeAutoGapChange({ asset: 'WETH', stop_loss_bps: 120 });
+  assert.equal(proposal.current, null);
+  assert.equal(proposal.backtest, null);
+  assert.equal(proposal.applied, false);
+  await assert.rejects(offline.backtestAutoGap({ asset: 'WETH', stop_loss_bps: 120 }));
+});
+
+test('the opportunity tool reads the latest scan and returns compact watch-only routes and new pools', async () => {
+  const best = { buyVenue: 'hskswap', sellVenue: 'dodo', netUsdt: -0.002, netBps: -4, exact: true };
+  const opportunity = { kind: 'cross_dex', label: 'watch-only', asset: 'WHSK', sizeUsdt: 5,
+    buyVenue: best.buyVenue, sellVenue: best.sellVenue, netUsdt: best.netUsdt, netEdgeBps: best.netBps,
+    exact: true, executableReason: 'watch only' };
+  const pool = { label: 'WHSK/USDT', address: '0xabc', createdAtMs: 50, depthUsd: 10 };
+  const backend = new HttpAgentBackend({ fetch: async (url, init) => {
+    assert.equal(new URL(String(url)).pathname, '/api/radar');
+    assert.equal(init?.method, 'GET');
+    return Response.json({
+      scan: { updatedAtMs: 100, crossDex: { executableByNunchi: false, anyProfitable: false, executableReason: 'watch only',
+        sizes: [{ sizeUsdt: 5, best: { ...best, usdtInRaw: '5000000' }, routes: [{ grossBps: 999 }] }] },
+        newPools: [{ ...pool, token0: {}, token1: {} }], errors: [], pools: [pool] },
+      status: { running: false, lastError: null }, opportunities: [opportunity],
+    });
+  } });
+  const result = await backend.getOpportunities();
+  assert.equal(result.updatedAtMs, 100);
+  assert.deepEqual(result.opportunities, [opportunity]);
+  assert.deepEqual(result.crossDex, { sizes: [{ sizeUsdt: 5, best }], anyProfitable: false,
+    executableByNunchi: false, executableReason: 'watch only' });
+  assert.deepEqual(result.newPools, [pool]);
+});
+
+test('drafts and rebalance plans carry the configured agent source', async () => {
+  for (const source of ['chat', 'mcp'] as const) {
+    const sources: string[] = [];
+    const backend = new HttpAgentBackend({ draftSource: source, fetch: async (_, init) => {
+      sources.push(JSON.parse(init!.body as string).source);
+      return Response.json({ id: 'draft-1' });
+    } });
+    await backend.draftOrder({ asset: 'WETH', kind: 'smart', side: 'buy', amount_usdt: 20 });
+    await backend.draftRebalance({ target_usdt_pct: 100 });
+    assert.deepEqual(sources, [source, source]);
+  }
+});
+
+test('limit proposals and address checks make no local HTTP calls', async () => {
   const backend = new HttpAgentBackend({ fetch: async () => assert.fail('Unexpected HTTP request') });
-  assert.deepEqual(await backend.proposeAutoGapChange({ asset: 'WETH', enabled: true, clip_usdt: 50 }), {
-    asset: 'WETH', applied: false, changes: { enabled: true, clipUsdt: 50 },
-    summary: '自动价差设置提案。请在界面核对并手动应用。',
-  });
-  const ownerInstructions = await backend.proposeLimitChange({
+  assert.deepEqual(await backend.proposeLimitChange({
     max_swaps_per_day: 2, asset: 'WETH', max_buy_usdt: 50, max_sell_tokens: 0.02,
+  }), {
+    applied: false, requiresOwnerSignature: true, functions: ['setDailyLimits', 'setPool'],
+    changes: { maxSwapsPerDay: 2, asset: 'WETH', maxBuyUsdt: 50, maxSellTokens: 0.02 },
+    summary: '链上限额变更提案。所有者需要在所有者面板核对当前参数，保留其余参数，再在 MetaMask 签名。',
   });
-  assert.match(ownerInstructions, /setDailyLimits.*2.*setPool.*WETH.*50 USDT.*0\.02 WETH.*MetaMask/);
 
   const known = POOLS.WETH.token0.address.toLowerCase();
   assert.deepEqual(await backend.safetyCheck(known), {

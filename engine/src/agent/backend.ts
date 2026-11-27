@@ -3,6 +3,9 @@ import { join } from 'node:path';
 import { ASSETS, CHAIN_ID, DEFAULT_LOG_DIR, POOLS, SUMMARY_CONFIG, USDT } from '../config.ts';
 import type { Asset } from '../config.ts';
 import type { MonitorRecord } from '../monitor.ts';
+import { compactRadarSummary } from '../api/radar.ts';
+import type { RadarOverview } from '../api/radar.ts';
+import type { BacktestComparison } from '../autogap/backtest.ts';
 import { DCA_PLAN_DEFAULTS } from '../orders/config.ts';
 import type { OrderSide } from '../orders/types.ts';
 import { estimateWait } from '../stats/estimateWait.ts';
@@ -18,7 +21,7 @@ export type EstimateWaitArgs = {
 };
 
 export type DraftOrderArgs = {
-  kind: 'smart' | 'stop' | 'dca';
+  kind: 'smart' | 'stop' | 'dca' | 'take_profit' | 'buy_dip' | 'trailing_stop';
   asset: Asset;
   side: OrderSide;
   amount_usdt: number;
@@ -26,6 +29,8 @@ export type DraftOrderArgs = {
   max_premium_pct?: number;
   target_edge_bps?: number;
   trigger_price?: number;
+  trailing_pct?: number;
+  valid_hours?: number;
   period_hours?: number;
 };
 
@@ -36,6 +41,40 @@ export type ProposeAutoGapArgs = {
   take_profit_edge_bps?: number;
   clip_usdt?: number;
   max_inventory_usdt?: number;
+  cooldown_minutes?: number;
+  stop_loss_bps?: number;
+};
+export type BacktestAutoGapArgs = Omit<ProposeAutoGapArgs, 'enabled'>;
+
+/** Auto-gap settings a user (or the AI review, within bounds) may change, in the engine's own units. */
+export const AUTO_GAP_SETTING_KEYS = [
+  'enabled', 'entryEdgeBps', 'takeProfitEdgeBps', 'clipUsdt', 'maxInventoryUsdt', 'cooldownMs', 'stopLossBps',
+] as const;
+export type AutoGapSettingKey = typeof AUTO_GAP_SETTING_KEYS[number];
+
+export function autoGapChanges(args: Omit<ProposeAutoGapArgs, 'asset'>) {
+  const proposed: Record<AutoGapSettingKey, number | boolean | undefined> = {
+    enabled: args.enabled, entryEdgeBps: args.entry_edge_bps, takeProfitEdgeBps: args.take_profit_edge_bps,
+    clipUsdt: args.clip_usdt, maxInventoryUsdt: args.max_inventory_usdt,
+    cooldownMs: args.cooldown_minutes === undefined ? undefined : Math.round(args.cooldown_minutes * 60_000),
+    stopLossBps: args.stop_loss_bps,
+  };
+  return Object.fromEntries(Object.entries(proposed).filter(([, value]) => value !== undefined)) as
+    Partial<Record<AutoGapSettingKey, number | boolean>>;
+}
+
+export type DraftRebalanceArgs = {
+  target_usdt_pct?: number;
+  target_whsk_pct?: number;
+  target_weth_pct?: number;
+  target_wbtc_pct?: number;
+  holding_usdt?: number;
+  holding_whsk?: number;
+  holding_weth?: number;
+  holding_wbtc?: number;
+  deadline_hours?: number;
+  max_premium_pct?: number;
+  band_pct?: number;
 };
 
 export type ProposeLimitArgs = {
@@ -50,13 +89,17 @@ export interface AgentBackend {
   getMarket(asset?: Asset): Promise<unknown>;
   estimateWait(args: EstimateWaitArgs): Promise<unknown>;
   draftOrder(args: DraftOrderArgs): Promise<unknown>;
+  draftRebalance(args: DraftRebalanceArgs): Promise<unknown>;
   listOrders(): Promise<unknown>;
   cancelOrder(orderId: string): Promise<unknown>;
   getReport(orderId: string): Promise<unknown>;
   getScoreboard(): Promise<unknown>;
   getAutoGap(): Promise<unknown>;
+  backtestAutoGap(args: BacktestAutoGapArgs): Promise<unknown>;
+  getOpportunities(): Promise<unknown>;
   proposeAutoGapChange(args: ProposeAutoGapArgs): Promise<unknown>;
   proposeLimitChange(args: ProposeLimitArgs): Promise<unknown>;
+  getAiReview(): Promise<unknown>;
   safetyCheck(tokenAddress: string): Promise<unknown>;
 }
 
@@ -134,16 +177,19 @@ function looksLikeAddress(candidate: string, known: string): boolean {
 export class HttpAgentBackend implements AgentBackend {
   readonly #fetch: typeof fetch;
   readonly #timeoutMs: number;
+  readonly #draftSource?: 'chat' | 'mcp';
 
-  constructor({ fetch: transport = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS }: {
+  constructor({ fetch: transport = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, draftSource }: {
     fetch?: typeof fetch;
     timeoutMs?: number;
+    draftSource?: 'chat' | 'mcp';
   } = {}) {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
       throw new AgentBackendError('invalidTimeout');
     }
     this.#fetch = transport;
     this.#timeoutMs = timeoutMs;
+    this.#draftSource = draftSource;
   }
 
   async #request<T = unknown>(path: string, body?: object): Promise<T> {
@@ -225,14 +271,15 @@ export class HttpAgentBackend implements AgentBackend {
 
   async draftOrder(args: DraftOrderArgs) {
     const { kind, asset, side, amount_usdt, deadline_hours, target_edge_bps, trigger_price, period_hours,
-      max_premium_pct } = args;
+      max_premium_pct, trailing_pct, valid_hours } = args;
     if (kind === 'dca' && period_hours !== undefined && period_hours !== DCA_PLAN_DEFAULTS.periodMs / HOUR_MS) {
       throw new AgentBackendError('unsupportedDcaPeriod');
     }
     const worstEdgeBps = max_premium_pct === undefined ? undefined : maxPremiumWorstEdgeBps(side, max_premium_pct);
     const draft = await this.#request<Record<string, unknown>>('/api/orders/draft', {
       kind, asset, side, amountUsdt: amount_usdt, deadlineHours: deadline_hours, worstEdgeBps,
-      targetEdgeBps: target_edge_bps, triggerRefPrice: trigger_price,
+      targetEdgeBps: target_edge_bps, triggerRefPrice: trigger_price, trailingPct: trailing_pct, validHours: valid_hours,
+      source: this.#draftSource,
     });
     if (typeof draft?.id !== 'string' || !draft.id) throw new AgentBackendError('invalidData');
     return {
@@ -242,44 +289,68 @@ export class HttpAgentBackend implements AgentBackend {
     };
   }
 
+  async draftRebalance(args: DraftRebalanceArgs) {
+    const targets = { USDT: args.target_usdt_pct ?? 0, WHSK: args.target_whsk_pct ?? 0, WETH: args.target_weth_pct ?? 0,
+      WBTC: args.target_wbtc_pct ?? 0 };
+    const provided = [args.holding_usdt, args.holding_whsk, args.holding_weth, args.holding_wbtc].some(value => value !== undefined);
+    const holdings = provided ? { USDT: args.holding_usdt ?? 0, WHSK: args.holding_whsk ?? 0, WETH: args.holding_weth ?? 0,
+      WBTC: args.holding_wbtc ?? 0 } : undefined;
+    const worstEdgeBps = args.max_premium_pct === undefined ? undefined : -Math.round(args.max_premium_pct * 100);
+    const plan = await this.#request<Record<string, unknown>>('/api/orders/rebalance/draft', {
+      targets, holdings, deadlineHours: args.deadline_hours, worstEdgeBps, bandPct: args.band_pct, source: this.#draftSource,
+    });
+    return { ...plan, summary: '调仓草稿。用户在界面点「全部确认」后订单才会生效。' };
+  }
+
   listOrders() { return this.#request('/api/orders'); }
   async cancelOrder(orderId: string) { return this.#request(`/api/orders/${orderPathSegment(orderId)}/cancel`, {}); }
   async getReport(orderId: string) { return this.#request(`/api/reports/${orderPathSegment(orderId)}`); }
   getScoreboard() { return this.#request('/api/scoreboard'); }
   getAutoGap() { return this.#request('/api/autogap'); }
 
-  async proposeAutoGapChange({ asset, enabled, entry_edge_bps, take_profit_edge_bps, clip_usdt,
-    max_inventory_usdt }: ProposeAutoGapArgs) {
-    const proposed = {
-      enabled, entryEdgeBps: entry_edge_bps, takeProfitEdgeBps: take_profit_edge_bps,
-      clipUsdt: clip_usdt, maxInventoryUsdt: max_inventory_usdt,
-    };
+  async getOpportunities() {
+    return compactRadarSummary(await this.#request<RadarOverview>('/api/radar'));
+  }
+
+  backtestAutoGap({ asset, ...settings }: BacktestAutoGapArgs) {
+    return this.#request<BacktestComparison>(`/api/autogap/${asset}/backtest`, autoGapChanges(settings));
+  }
+
+  async proposeAutoGapChange({ asset, ...settings }: ProposeAutoGapArgs) {
+    // The current values let the dashboard show "from → to" and apply the change on top of them.
+    let current: Record<string, unknown> | null = null;
+    try {
+      const overview = await this.#request<Record<string, { config?: Record<string, unknown> }>>('/api/autogap');
+      const config = overview?.[asset]?.config;
+      if (config) current = Object.fromEntries(AUTO_GAP_SETTING_KEYS.map(key => [key, config[key] ?? null]));
+    } catch {
+      // A proposal is still useful without the comparison; applying it re-reads the engine.
+    }
+    const changes = autoGapChanges(settings);
+    const backtest = Object.keys(changes).some(key => key !== 'enabled')
+      ? await this.backtestAutoGap({ asset, ...settings }).catch(() => null) : null;
     return {
-      asset, applied: false,
-      changes: Object.fromEntries(Object.entries(proposed).filter(([, value]) => value !== undefined)),
-      summary: '自动价差设置提案。请在界面核对并手动应用。',
+      asset, applied: false, current, changes, backtest,
+      summary: '自动价差设置提案。用户在界面点「应用」后才会生效。',
     };
   }
 
   async proposeLimitChange({ max_swaps_per_day, max_notional_usdt_per_day, asset, max_buy_usdt,
-    max_sell_tokens }: ProposeLimitArgs): Promise<string> {
-    const instructions: string[] = [];
-    if (max_swaps_per_day !== undefined || max_notional_usdt_per_day !== undefined) {
-      const limits = [
-        max_swaps_per_day === undefined ? null : `每日最多 ${max_swaps_per_day} 笔`,
-        max_notional_usdt_per_day === undefined ? null : `每日成交额上限 ${max_notional_usdt_per_day} USDT`,
-      ];
-      instructions.push(`通过 AgentExecutor 的 setDailyLimits 修改${limits.filter(Boolean).join('、')}。`);
-    }
-    if (asset !== undefined) {
-      const limits = [
-        max_buy_usdt === undefined ? null : `单笔买入最多投入 ${max_buy_usdt} USDT`,
-        max_sell_tokens === undefined ? null : `单笔卖出上限 ${max_sell_tokens} ${asset}`,
-      ];
-      instructions.push(`通过 AgentExecutor 的 setPool 修改 ${asset} 池的${limits.filter(Boolean).join('、')}。`);
-    }
-    return `${instructions.join('')}请先在界面核对当前参数和新限额，保留其余参数，再由所有者在 MetaMask 签名。`;
+    max_sell_tokens }: ProposeLimitArgs) {
+    const functions: string[] = [];
+    if (max_swaps_per_day !== undefined || max_notional_usdt_per_day !== undefined) functions.push('setDailyLimits');
+    if (asset !== undefined) functions.push('setPool');
+    const changes = Object.fromEntries(Object.entries({
+      maxSwapsPerDay: max_swaps_per_day, maxNotionalUsdtPerDay: max_notional_usdt_per_day,
+      asset, maxBuyUsdt: max_buy_usdt, maxSellTokens: max_sell_tokens,
+    }).filter(([, value]) => value !== undefined));
+    return {
+      applied: false, requiresOwnerSignature: true, functions, changes,
+      summary: '链上限额变更提案。所有者需要在所有者面板核对当前参数，保留其余参数，再在 MetaMask 签名。',
+    };
   }
+
+  getAiReview() { return this.#request('/api/agent/reviews/latest'); }
 
   async safetyCheck(tokenAddress: string) {
     if (!/^0x[0-9a-f]{40}$/i.test(tokenAddress)) throw new AgentBackendError('invalidTokenAddress');

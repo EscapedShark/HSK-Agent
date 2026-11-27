@@ -6,7 +6,9 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { loadResearchSamples } from "../../src/replay/data.ts";
 import { formatReplayMarkdown, parseReplayArgs, runReplay } from "../../src/replay/run.ts";
-import { replayStopLoss } from "../../src/replay/simulate.ts";
+import {
+  HOUR_MS, pairedStatistics, poolLagStats, replaySmartOrderSegments, replaySmartOrders, replayStopLoss, replayStopLossSegments,
+} from "../../src/replay/simulate.ts";
 
 const START_SECONDS = 1_800_000_000;
 const TEN_MINUTES_MS = 600_000;
@@ -111,4 +113,123 @@ test("stop replay uses an observed catch-up near the file end and falls back at 
   const result = replayStopLoss("WETH", stale);
   assert.equal(result.eventCount, 1);
   assert.ok(result.poolTriggeredMeanBps! > result.lagAwareMeanBps!);
+});
+
+test("paired statistics use only matched orders, include both tie boundaries and group by UTC start month", () => {
+  const jan = Date.parse("2026-01-31T23:59:59.999Z");
+  const feb = jan + 1;
+  const orders = [
+    { timestampMs: jan, agentEdgeBps: 2, immediateEdgeBps: -1 },
+    { timestampMs: jan, agentEdgeBps: 1.5, immediateEdgeBps: 1 },
+    { timestampMs: feb, agentEdgeBps: 1.5, immediateEdgeBps: 2 },
+    { timestampMs: feb, agentEdgeBps: 1, immediateEdgeBps: 3 },
+    { timestampMs: feb, agentEdgeBps: null, immediateEdgeBps: -80 },
+    { timestampMs: feb, agentEdgeBps: -90, immediateEdgeBps: null },
+  ];
+  assert.deepEqual(pairedStatistics(orders), {
+    pairedOrders: 4, pairedAgentMeanEdgeBps: 1.5, pairedImmediateMeanEdgeBps: 1.25,
+    meanImprovementBps: 0.25, medianImprovementBps: 0, beatShare: 0.25, tieShare: 0.5, worseShare: 0.25,
+    monthly: [
+      { month: "2026-01", orders: 2, meanImprovementBps: 1.75 },
+      { month: "2026-02", orders: 2, meanImprovementBps: -1.25 },
+    ], positiveMonths: 1, months: 2,
+  });
+  const unfilled = pairedStatistics(orders.slice(-2));
+  assert.equal(unfilled.beatShare, null);
+  assert.equal(unfilled.meanImprovementBps, null);
+  assert.deepEqual(unfilled.monthly, []);
+});
+
+test("each segment restarts its own smart order grid and must contain the deadline observation", async t => {
+  const { WETH } = await loadResearchSamples(researchFixture(t), ["WETH"]);
+  const settings = parseReplayArgs(["--horizon-hours", "1", "--every-hours", "4", "--force-at-deadline"]);
+  const first = WETH.slice(0, 30); // 4h50m: the 4h order cannot finish here.
+  const second = WETH.map(sample => ({ ...sample, timestampMs: sample.timestampMs + 22 * HOUR_MS }));
+  const together = await replaySmartOrderSegments("WETH", "buy", [first, second], settings);
+  const firstRun = await replaySmartOrders("WETH", "buy", first, settings);
+  const secondRun = await replaySmartOrders("WETH", "buy", second, settings);
+  assert.equal(firstRun.orderCount, 1);
+  assert.equal(secondRun.orderCount, 2);
+  assert.equal(together.orderCount, 3);
+  assert.equal(together.pairedOrders, firstRun.pairedOrders + secondRun.pairedOrders);
+  const weighted = (firstRun.meanImprovementBps! * firstRun.pairedOrders +
+    secondRun.meanImprovementBps! * secondRun.pairedOrders) / together.pairedOrders;
+  assert.ok(Math.abs(together.meanImprovementBps! - weighted) < 1e-9);
+  assert.ok((await replaySmartOrders("WETH", "buy", [...first, ...second], settings)).orderCount > together.orderCount);
+});
+
+test("segmented stops weight each event equally and cannot wait across segment boundaries", async t => {
+  const { WETH } = await loadResearchSamples(researchFixture(t), ["WETH"]);
+  const shifted = (hours: number, change: number) => WETH.map((sample, i) => {
+    const mid = i === 6 ? sample.poolMid + change : sample.poolMid;
+    return { ...sample, timestampMs: sample.timestampMs + hours * HOUR_MS, poolMid: mid, sqrtPriceX96: wethSqrtPrice(mid) };
+  });
+  const twoEvents = [...shifted(10, -1), ...shifted(20, -1)];
+  const first = replayStopLoss("WETH", WETH);
+  const second = replayStopLoss("WETH", twoEvents);
+  const result = replayStopLossSegments("WETH", [WETH, twoEvents]);
+  assert.equal(second.eventCount, 2);
+  assert.equal(result.eventCount, 3);
+  assert.notEqual(first.lagAwareMeanBps, second.lagAwareMeanBps);
+  assert.ok(Math.abs(result.lagAwareMeanBps! - (first.lagAwareMeanBps! + 2 * second.lagAwareMeanBps!) / 3) < 1e-9);
+  assert.equal(replayStopLossSegments("WETH", [WETH.slice(0, 7), WETH.slice(7)]).eventCount, 0);
+});
+
+test("lag context measures absolute gaps and price changes within each usable segment", async t => {
+  const { WETH } = await loadResearchSamples(researchFixture(t), ["WETH"]);
+  const point = (days: number, poolMid: number) => ({
+    ...WETH[0], timestampMs: days * 24 * HOUR_MS, poolMid, refMid: 100,
+  });
+  const stats = poolLagStats("WETH", [[point(0, 98), point(1, 100)], [point(3, 102), point(4, 102)]]);
+  assert.ok(Math.abs(stats.medianGapBps! - 100) < 1e-9);
+  assert.ok(Math.abs(stats.medianAbsoluteGapBps! - 200) < 1e-9);
+  assert.equal(stats.aboveOnePercentShare, 0.75);
+  assert.equal(stats.poolMidChangesPerDay, 0.25);
+  const threshold = poolLagStats("WETH", [[point(0, 99), point(1, 101)]]);
+  assert.equal(threshold.aboveOnePercentShare, 0);
+});
+
+test("CLI reports the selected reference and segment, monthly pairs and optional lag context", async t => {
+  const options = parseReplayArgs(["--data-dir", researchFixture(t), "--asset", "WETH", "--side", "buy",
+    "--horizon-hours", "1", "--usable-only", "--lag-stats", "--whsk-reference=mexc"]);
+  assert.equal(options.whskReference, "mexc");
+  assert.throws(() => parseReplayArgs(["--whsk-reference", "binance"]), /--whsk-reference/);
+  const run = await runReplay(options);
+  assert.equal(run.segments[0].segments.length, 1);
+  assert.equal(run.segments[0].segments[0].samples, 49);
+  assert.equal(run.smartOrders[0].pairedOrders, 1);
+  const markdown = formatReplayMarkdown(run);
+  assert.ok(markdown.includes(`| WETH | ETH_binance.csv | ${new Date(START_SECONDS * 1000).toISOString()} |`));
+  assert.match(markdown, /Monthly paired improvement/);
+  assert.match(markdown, /Pool lag on usable samples/);
+});
+
+test("the smart CLI applies the seven-day filter to recorded-liquidity history", async t => {
+  const dataDir = researchFixture(t);
+  const input = join(dataDir, "onchain_10min.csv");
+  const liquidity = 10n ** 21n;
+  const sqrt = wethSqrtPrice(98);
+  const rows: string[] = [];
+  const bars: string[] = [];
+  // A short initial run, one zero-liquidity sample, then exactly seven usable days.
+  for (let i = 0; i <= 7 * 144 + 5; i++) {
+    const seconds = START_SECONDS + i * 600;
+    rows.push(`${1_000 + i},${seconds},,${sqrt},,,${i === 4 ? 0n : liquidity},`);
+    bars.push(`${seconds - 300},100`);
+  }
+  writeFileSync(input, ["block,ts,sq_whsk,sq_weth,sq_wbtc,l_whsk,l_weth,l_wbtc", ...rows].join("\n"));
+  writeFileSync(join(dataDir, "cex", "ETH_binance.csv"), bars.join("\n"));
+  // researchFixture also owns this directory. Remove the additional CSV before its cleanup.
+  try {
+    const options = parseReplayArgs(["--data-dir", dataDir, "--usable-only", "--asset", "WETH", "--side", "buy"]);
+    const run = await runReplay(options);
+    assert.deepEqual(run.segments, [{ asset: "WETH", segments: [{
+      startMs: (START_SECONDS + 5 * 600) * 1000, endMs: (START_SECONDS + (7 * 144 + 5) * 600) * 1000,
+      samples: 7 * 144 + 1,
+    }] }]);
+    assert.equal(run.smartOrders[0].orderCount, 37);
+    assert.equal(run.lagStats.length, 0);
+  } finally {
+    unlinkSync(input);
+  }
 });

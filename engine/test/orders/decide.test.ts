@@ -268,3 +268,53 @@ test('DCA spawns one deterministic buy and advances the cadence without a backlo
   assert.equal(plan.nextRunMs, HOUR_MS);
   assert.equal(dcaDue(advanced, now), null);
 });
+
+test('take-profit and buy-the-dip wait for the exchange price, then run a fresh smart window', async () => {
+  const amountInRaw = assetAmountAtPrice('WETH', usdtToRaw(100), 1);
+  const takeProfit = createSmartOrder({ id: 'tp-1', asset: 'WETH', side: 'sell', amountInRaw, createdAtMs: 0,
+    trigger: { kind: 'take_profit', direction: 'above', refPrice: 1.2, windowMs: 6 * HOUR_MS, expiresAtMs: 48 * HOUR_MS } });
+  assert.equal(takeProfit.deadlineMs, 48 * HOUR_MS);
+  const below = await decide(takeProfit, { ...SNAPSHOT, refMid: 1.1 }, fixedQuotes(), CTX);
+  assert.equal(below.reasonCode, 'TRIGGER_NOT_REACHED');
+  assert.equal(below.action, 'wait');
+
+  const reached = await decide(takeProfit, { ...SNAPSHOT, timestampMs: 10 * HOUR_MS, refMid: 1.25 }, fixedQuotes(), CTX);
+  assert.equal(reached.action, 'trigger');
+  assert.equal(reached.reasonCode, 'CONDITION_TRIGGERED');
+  const armed = applyDecision(takeProfit, reached);
+  assert.equal(armed.triggeredAtMs, 10 * HOUR_MS);
+  assert.equal(armed.deadlineMs, 16 * HOUR_MS);
+  // The urgency ramp starts from the trigger, not from when the order was placed.
+  assert.equal(thresholdBps(armed, 10 * HOUR_MS + 1), armed.targetEdgeBps);
+  const next = await decide(armed, { ...SNAPSHOT, timestampMs: 10 * HOUR_MS + 20_000, refMid: 1.25, poolMid: 1.25 }, fixedQuotes(), CTX);
+  assert.notEqual(next.reasonCode, 'TRIGGER_NOT_REACHED');
+
+  const expired = await decide(takeProfit, { ...SNAPSHOT, timestampMs: 48 * HOUR_MS, refMid: 1.1 }, fixedQuotes(), CTX);
+  assert.deepEqual([expired.action, expired.reasonCode], ['expire', 'TRIGGER_EXPIRED']);
+
+  const dip = createSmartOrder({ id: 'dip-1', asset: 'WETH', side: 'buy', amountInRaw: usdtToRaw(50), createdAtMs: 0,
+    trigger: { kind: 'buy_dip', direction: 'below', refPrice: 0.9, windowMs: HOUR_MS, expiresAtMs: HOUR_MS * 24 } });
+  assert.equal((await decide(dip, { ...SNAPSHOT, refMid: 0.95 }, fixedQuotes(), CTX)).reasonCode, 'TRIGGER_NOT_REACHED');
+  assert.equal((await decide(dip, { ...SNAPSHOT, refMid: 0.9 }, fixedQuotes(), CTX)).action, 'trigger');
+  assert.throws(() => createSmartOrder({ ...dip, side: 'sell', trigger: dip.trigger }), RangeError);
+});
+
+test('a trailing stop raises its trigger with each new peak and fires on the pullback', async () => {
+  const amountInRaw = assetAmountAtPrice('WETH', usdtToRaw(100), 1);
+  let stop = createStopOrder({ id: 'trail-1', asset: 'WETH', amountInRaw, createdAtMs: 0, triggerRefPrice: 1,
+    peakRefPrice: 1, trailingBps: 500 });
+  assert.equal(stop.triggerRefPrice, 0.95);
+  const higher = await decide(stop, { ...SNAPSHOT, refMid: 1.2 }, fixedQuotes(), CTX);
+  assert.deepEqual([higher.action, higher.reasonCode, higher.peakRefPrice], ['wait', 'STOP_NOT_TRIGGERED', 1.2]);
+  stop = applyDecision(stop, higher);
+  assert.equal(stop.peakRefPrice, 1.2);
+  assert.ok(Math.abs(stop.triggerRefPrice - 1.14) < 1e-12);
+  // A lower price never lowers the trigger.
+  const dipBack = await decide(stop, { ...SNAPSHOT, refMid: 1.15 }, fixedQuotes(), CTX);
+  assert.equal(dipBack.peakRefPrice, undefined);
+  assert.equal(applyDecision(stop, dipBack), stop);
+  const fired = await decide(stop, { ...SNAPSHOT, refMid: 1.13 }, fixedQuotes(), CTX);
+  assert.deepEqual([fired.action, fired.reasonCode], ['trigger', 'STOP_TRIGGERED']);
+  assert.throws(() => createStopOrder({ id: 'x', asset: 'WETH', amountInRaw, createdAtMs: 0, triggerRefPrice: 1,
+    peakRefPrice: 1, trailingBps: 10 }), RangeError);
+});

@@ -5,7 +5,9 @@ import { REPLAY_DEFAULTS, REPLAY_SWAP_FEE_BPS } from '../orders/config.ts';
 import { createReplayQuoteProvider } from '../orders/quotes.ts';
 import type { QuoteProvider } from '../orders/quotes.ts';
 import type { Snapshot } from '../orders/types.ts';
-import { DEFAULT_DATA_DIR, loadResearchSamples } from '../replay/data.ts';
+import { loadResearchDataset, parseWhskReference, researchDataDir } from '../replay/data.ts';
+import type { HistoricalSample, WhskReference } from '../replay/data.ts';
+import { isUsableSample } from '../replay/segments.ts';
 import { markToReferenceUsdt } from '../risk/index.ts';
 import { AUTO_GAP_DEFAULTS } from './config.ts';
 import { applyAutoGapFill, createAutoGapState, decideAutoGap } from './decide.ts';
@@ -49,6 +51,13 @@ export interface AutoGapReplaySummary {
 
 function averageEdge(fills: readonly AutoGapFill[]): number | null {
   return fills.length ? fills.reduce((sum, fill) => sum + fill.edgeBps, 0) / fills.length : null;
+}
+
+/** Start flat at the first affordable $100 sample, then carry inventory through every later sample. */
+export function autoGapWindow(samples: HistoricalSample[]): HistoricalSample[] {
+  if (samples.every(sample => sample.liquidity === undefined)) return samples;
+  const start = samples.findIndex(sample => isUsableSample(sample));
+  return start < 0 ? [] : samples.slice(start);
 }
 
 /** Evaluate each chronological sample once with its own quotes and mark any open inventory to reference. */
@@ -133,14 +142,17 @@ export async function replayAutoGap<Sample extends Snapshot>(
 }
 
 const USAGE = `node src/autogap/replay.ts [--asset all|WETH|WBTC|WHSK] [--entry-bps 80] [--take-profit-bps 80]
-  [--clip-usdt 50] [--max-inventory-usdt 100] [--sweep] [--json]`;
+  [--clip-usdt 50] [--max-inventory-usdt 100] [--data-dir PATH] [--usable-only] [--whsk-reference gate|mexc] [--sweep] [--json]`;
 
-const VALUE_OPTIONS = new Set(['--asset', '--entry-bps', '--take-profit-bps', '--clip-usdt', '--max-inventory-usdt']);
-const FLAG_OPTIONS = new Set(['--sweep', '--json']);
+const VALUE_OPTIONS = new Set(['--asset', '--entry-bps', '--take-profit-bps', '--clip-usdt', '--max-inventory-usdt', '--data-dir', '--whsk-reference']);
+const FLAG_OPTIONS = new Set(['--usable-only', '--sweep', '--json']);
 
 interface ReplayOptions {
   assets: readonly Asset[];
+  dataDir: string;
   config: AutoGapConfig;
+  usableOnly: boolean;
+  whskReference?: WhskReference;
   sweep: boolean;
   json: boolean;
 }
@@ -182,14 +194,15 @@ function parseReplayArgs(args: readonly string[]): ReplayOptions {
     clipUsdt: numberOption('--clip-usdt', defaults.clipUsdt, defaults.minClipUsdt),
     maxInventoryUsdt: numberOption('--max-inventory-usdt', defaults.maxInventoryUsdt, 0),
   };
-  return { assets: selected ? [selected] : ASSETS, config, sweep: flags.has('--sweep'), json: flags.has('--json') };
+  return { assets: selected ? [selected] : ASSETS, config, dataDir: researchDataDir(values.get('--data-dir')),
+    usableOnly: flags.has('--usable-only'),
+    whskReference: values.has('--whsk-reference') ? parseWhskReference(values.get('--whsk-reference')) : undefined,
+    sweep: flags.has('--sweep'), json: flags.has('--json') };
 }
 
 const SWEEP_EDGES = [60, 80, 120, 160] as const;
 const SWEEP_INVENTORY = [50, 100] as const;
 const NOTES = [
-  `Replay uses ${REPLAY_DEFAULTS.chainSampleIntervalMs / 60_000}-minute pool observations and the latest available closed exchange bar under the existing research loader's lookback.`,
-  `Quotes use fixed active liquidity, include the ${REPLAY_SWAP_FEE_BPS / 100}% swap fee and model the price impact within each clip. Our fills do not move the historical pool. Results are before gas.`,
   'Each asset starts flat with its own budget. Historical user-order, pause, risk, gas and contract-allowance records are unavailable, so the replay assumes no conflicts and healthy external gates.',
   'Open inventory is marked at the final available reliable reference without a forced sale. Inventory and drawdown are marked around fills and on every sample with a reliable reference.',
   'Average entry and exit edge is per filled clip. Stop-loss and unwind counts are also per clip.',
@@ -197,7 +210,11 @@ const NOTES = [
 ] as const;
 
 async function runReplay(options: ReplayOptions) {
-  const samples = await loadResearchSamples(DEFAULT_DATA_DIR, options.assets);
+  const { samples, references } = await loadResearchDataset(options.dataDir, options.assets, options.whskReference);
+  const recorded = options.assets.some(asset => samples[asset].some(s => s.liquidity !== undefined));
+  if (options.usableOnly) {
+    for (const asset of options.assets) samples[asset] = autoGapWindow(samples[asset]);
+  }
   const configs = options.sweep
     ? SWEEP_EDGES.flatMap(entryEdgeBps => SWEEP_EDGES.flatMap(takeProfitEdgeBps => SWEEP_INVENTORY.map(maxInventoryUsdt =>
       ({ ...options.config, entryEdgeBps, takeProfitEdgeBps, maxInventoryUsdt }))))
@@ -205,10 +222,16 @@ async function runReplay(options: ReplayOptions) {
   const results = await Promise.all(configs.map(async config => {
     const assets = await Promise.all(options.assets.map(asset =>
       replayAutoGap(asset, samples[asset], config, sample =>
-        createReplayQuoteProvider({ [asset]: { sqrtPriceX96: sample.sqrtPriceX96 } }))));
+        createReplayQuoteProvider({ [asset]: sample }))));
     return { config, assets };
   }));
-  return { sweep: options.sweep, assets: options.assets, dataDir: DEFAULT_DATA_DIR, results, notes: NOTES };
+  const notes = [
+    recorded ? 'Replay uses actual block timestamps and the latest available closed exchange bar within the research lookback.'
+      : `Replay uses ${REPLAY_DEFAULTS.chainSampleIntervalMs / 60_000}-minute pool observations and the latest available closed exchange bar under the existing research loader's lookback.`,
+    `Quotes use ${recorded ? 'active liquidity at the sampled block' : 'fixed active liquidity'}, include the ${REPLAY_SWAP_FEE_BPS / 100}% swap fee and model the price impact within each clip. Our fills do not move the historical pool. Results are before gas.`,
+    ...NOTES,
+  ];
+  return { sweep: options.sweep, usableOnly: options.usableOnly, assets: options.assets, dataDir: options.dataDir, references, results, notes };
 }
 
 function fmt(value: number | null): string {
@@ -222,10 +245,13 @@ function utc(timestampMs: number | null): string {
 function formatReplayMarkdown(report: Awaited<ReturnType<typeof runReplay>>): string {
   const { results, notes } = report;
   const { config, assets } = results[0];
-  const period = assets[0];
+  const first = assets[0];
+  const samePeriod = assets.every(row => row.sampleCount === first.sampleCount &&
+    row.firstSampleTimestampMs === first.firstSampleTimestampMs && row.lastSampleTimestampMs === first.lastSampleTimestampMs);
+  const period = samePeriod ? `${first.sampleCount} samples per asset, ${utc(first.firstSampleTimestampMs)} through ${utc(first.lastSampleTimestampMs)}. ` : '';
   const lines = [
     '# Mode B historical replay', '',
-    `${period.sampleCount} samples per asset, ${utc(period.firstSampleTimestampMs)} through ${utc(period.lastSampleTimestampMs)}. Budget ${config.budgetUsdt} USDT per asset, clip ${config.clipUsdt} USDT.`, '',
+    `${period}Budget ${config.budgetUsdt} USDT per asset, clip ${config.clipUsdt} USDT.`, '',
   ];
   if (report.sweep) {
     const columns = ['Entry bps', 'Take profit bps', 'Inventory cap', ...report.assets, 'Combined'];
@@ -255,7 +281,7 @@ function formatReplayMarkdown(report: Awaited<ReturnType<typeof runReplay>>): st
   lines.push('');
   for (const row of assets) {
     const { asset, firstReference, lowestReference, finalReference, finalReferenceTimestampMs } = row;
-    const coverage = `- ${asset} has ${row.reliableReferenceCount} reliable references in ${row.sampleCount} samples.`;
+    const coverage = `- ${asset} uses ${report.references[asset]} from ${utc(row.firstSampleTimestampMs)} through ${utc(row.lastSampleTimestampMs)}, with ${row.reliableReferenceCount} reliable references in ${row.sampleCount} samples.`;
     if (firstReference === null || lowestReference === null || finalReference === null) {
       lines.push(coverage);
       continue;

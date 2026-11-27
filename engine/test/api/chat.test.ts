@@ -81,7 +81,7 @@ test("chat passes the agent reply and shared runner draft to the dashboard for e
     captureArrival: async () => ({ arrivalReference: null, immediateQuote: null }),
   };
   let agentInstances = 0;
-  const { post } = await fixture(t, { logDir, now, runner, createChatAgent: ({ backend }) => {
+  const { post, origin } = await fixture(t, { logDir, now, runner, createChatAgent: ({ backend }) => {
     agentInstances++;
     return {
       async chat(sessionId, message) {
@@ -103,9 +103,16 @@ test("chat passes the agent reply and shared runner draft to the dashboard for e
   assert.equal(artifact.data.amountUsdt, 100);
   assert.equal(artifact.data.amountInRaw, "100000000");
   assert.deepEqual(Object.keys(store.state.orders), []);
+  const drafts = () => fetch(origin + "/api/orders/drafts").then(response => response.json());
+  const [pending] = await drafts();
+  assert.equal(pending.id, artifact.data.id);
+  assert.equal(pending.source, "chat");
   const confirmed = await post(`/api/orders/${artifact.data.id}/confirm`, { confirm: true });
   assert.equal(confirmed.status, 200);
   assert.equal((await confirmed.json()).status, "active");
+  assert.equal(store.state.orders[artifact.data.id].status, "active");
+  assert.deepEqual(await drafts(), []);
+  assert.equal((await post(`/api/orders/${artifact.data.id}/cancel`, { draftOnly: true })).status, 409);
   assert.equal(store.state.orders[artifact.data.id].status, "active");
   assert.equal((await post("/api/agent/chat", PAYLOAD)).status, 200);
   assert.equal(agentInstances, 1);

@@ -5,7 +5,11 @@ const byId = id => document.getElementById(id);
 const kindNames = {
   __proto__: null,
   smart: () => t('order.kind.smart'), stop: () => t('order.kind.stop'), dca: () => t('order.kind.dca'),
+  take_profit: () => t('order.kind.take_profit'), buy_dip: () => t('order.kind.buy_dip'),
+  trailing_stop: () => t('order.kind.trailing_stop'),
 };
+const SELL_ONLY = ['stop', 'take_profit', 'trailing_stop'];
+const BUY_ONLY = ['dca', 'buy_dip'];
 const statusNames = {
   __proto__: null,
   active: () => t('order.status.active'), completed: () => t('order.status.completed'),
@@ -33,6 +37,9 @@ const reasonNames = {
   STOP_TRIGGERED: () => t('order.reason.stopTriggered'),
   STOP_WINDOW_EXPIRED: () => t('order.reason.stopWindowExpired'),
   STOP_EDGE_ACCEPTED: () => t('order.reason.stopEdgeAccepted'),
+  TRIGGER_NOT_REACHED: () => t('order.reason.triggerNotReached'),
+  CONDITION_TRIGGERED: () => t('order.reason.conditionTriggered'),
+  TRIGGER_EXPIRED: () => t('order.reason.triggerExpired'),
   DEADLINE_EXPIRED: () => t('order.reason.deadlineExpired'),
   DEADLINE_ATTEMPT_USED: () => t('order.reason.deadlineAttemptUsed'),
   DEADLINE_EDGE_ACCEPTED: () => t('order.reason.deadlineEdgeAccepted'),
@@ -42,7 +49,48 @@ const reasonNames = {
   EDGE_ACCEPTED: () => t('order.reason.edgeAccepted'),
   ASSET_ALREADY_EXECUTED: () => t('order.reason.assetAlreadyExecuted'),
 };
-const settingNames = ['entryEdgeBps', 'takeProfitEdgeBps', 'clipUsdt', 'maxInventoryUsdt'];
+const settingNames = ['entryEdgeBps', 'takeProfitEdgeBps', 'clipUsdt', 'maxInventoryUsdt', 'stopLossBps', 'cooldownMinutes'];
+
+// The form shows the cooldown in minutes; the engine stores milliseconds.
+function settingValue(config, name) {
+  return name === 'cooldownMinutes' ? config.cooldownMs / 60_000 : config[name];
+}
+
+function settingsBody(values) {
+  const { cooldownMinutes, ...rest } = values;
+  return { ...rest, cooldownMs: Math.round(cooldownMinutes * 60_000) };
+}
+
+/** Why auto-gap is waiting, in the decision rules' own terms (see status in GET /api/autogap). */
+function autoGapReason(model) {
+  const status = model?.status;
+  if (!status) return '';
+  const parts = [];
+  const exit = status.exit;
+  if (exit) {
+    const rule = t(`autogap.exit.${exit.rule}`);
+    parts.push(t(exit.met ? 'autogap.reason.sellReady' : 'autogap.reason.sellWaiting', {
+      rule, required: formatBps(exit.requiredSellEdgeBps), current: formatBps(exit.currentSellEdgeBps),
+    }));
+    if (Number.isFinite(exit.hoursUntilSoftUnwind) && exit.hoursUntilSoftUnwind > 0) {
+      parts.push(t('autogap.reason.relaxIn', { hours: formatNumber(exit.hoursUntilSoftUnwind, 1),
+        edge: formatBps(model.config.unwindEdgeBps) }));
+    } else if (Number.isFinite(exit.hoursUntilHardUnwind) && exit.hoursUntilHardUnwind > 0) {
+      parts.push(t('autogap.reason.hardIn', { hours: formatNumber(exit.hoursUntilHardUnwind, 1) }));
+    }
+    if (Number.isFinite(exit.ifSoldNowUsdt)) {
+      const sign = exit.ifSoldNowUsdt > 0 ? '+' : '';
+      parts.push(t('autogap.reason.ifSoldNow', { amount: `${sign}${formatNumber(exit.ifSoldNowUsdt, 2)} USDT` }));
+    }
+  }
+  const block = status.entry?.blockedBy;
+  if (block) {
+    parts.push(t(`autogap.block.${block}`, {
+      required: formatBps(status.entry.requiredBuyEdgeBps), current: formatBps(status.entry.currentBuyEdgeBps),
+    }));
+  }
+  return parts.join(' · ');
+}
 const decimals = { WHSK: 18, WETH: 18, WBTC: 8 };
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', dateStyle: 'short', timeStyle: 'medium' });
 
@@ -79,8 +127,7 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
   const orderFields = orderForm.querySelector('fieldset');
   const orderField = name => orderForm.elements.namedItem(name);
   const orderList = byId('order-list');
-  const confirmButton = byId('confirm-order');
-  const discardButton = byId('discard-draft');
+  const pendingList = byId('pending-drafts');
   const orderFeedback = byId('order-feedback');
   const modeBanner = byId('execution-mode');
   const scoreTable = byId('scoreboard-scroll');
@@ -89,7 +136,10 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
   const scoreTotal = byId('scoreboard-total');
   let ordersReady = false;
   let orderBusy = false;
-  let draft = null;
+  let localDraftId = null;
+  let pendingDrafts = [];
+  let pendingMessage = 'order.reading';
+  let shownDrafts = '';
   let shownOrders = '';
   let shownFills = [];
   let mutationVersion = 0;
@@ -109,51 +159,82 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
   function syncOrderFields() {
     const kind = orderField('kind').value;
     const side = orderField('side');
-    const isStop = kind === 'stop';
-    const isDca = kind === 'dca';
-    if (isStop) side.value = 'sell';
-    if (isDca) side.value = 'buy';
+    const stopLike = kind === 'stop' || kind === 'trailing_stop';
+    const needsTrigger = kind === 'stop' || kind === 'take_profit' || kind === 'buy_dip';
+    if (SELL_ONLY.includes(kind)) side.value = 'sell';
+    if (BUY_ONLY.includes(kind)) side.value = 'buy';
     side.disabled = kind !== 'smart';
-    byId('order-stop-field').hidden = !isStop;
-    orderField('triggerRefPrice').disabled = !isStop;
-    byId('order-deadline-field').hidden = isStop;
-    orderField('deadlineHours').disabled = isStop;
-    orderField('deadlineHours').max = isDca ? '24' : '168';
+    byId('order-stop-field').hidden = !needsTrigger;
+    orderField('triggerRefPrice').disabled = !needsTrigger;
+    byId('order-trailing-field').hidden = kind !== 'trailing_stop';
+    orderField('trailingPct').disabled = kind !== 'trailing_stop';
+    byId('order-deadline-field').hidden = stopLike;
+    orderField('deadlineHours').disabled = stopLike;
+    orderField('deadlineHours').max = kind === 'dca' ? '24' : '168';
     renderOrderLabels();
   }
 
   function renderOrderLabels() {
-    setText(byId('order-amount-label'), orderField('kind').value === 'dca' ? t('order.periodAmount') : t('order.amount'));
+    const kind = orderField('kind').value;
+    setText(byId('order-amount-label'), kind === 'dca' ? t('order.periodAmount') : t('order.amount'));
     setText(byId('order-premium-label'), orderField('side').value === 'buy' ? t('order.maxPremium') : t('order.maxDiscount'));
+    setText(byId('order-trigger-label'), kind === 'take_profit' ? t('order.takeProfitTrigger')
+      : kind === 'buy_dip' ? t('order.dipTrigger') : t('order.stopTrigger'));
+    setText(byId('order-deadline-label'), kind === 'take_profit' || kind === 'buy_dip' ? t('order.windowAfterTrigger') : t('order.deadline'));
   }
 
   function updateOrderControls() {
-    const expired = draft && draft.expiresAtMs <= Date.now();
-    orderFields.disabled = !ordersReady || orderBusy || Boolean(draft && !expired);
-    confirmButton.disabled = !ordersReady || orderBusy || Boolean(expired);
-    discardButton.disabled = !ordersReady || orderBusy;
+    const now = Date.now();
+    orderFields.disabled = !ordersReady || orderBusy || pendingDrafts.some(item => item.id === localDraftId && item.expiresAtMs > now);
+    for (const button of pendingList.querySelectorAll('button')) {
+      button.disabled = !ordersReady || orderBusy || Number(button.dataset.expires) <= now;
+    }
     for (const button of orderList.querySelectorAll('button')) button.disabled = !ordersReady || orderBusy;
-    if (draft) setText(byId('draft-expiry'), expired
-      ? t('order.draftExpired') : t('order.confirmBy', { time: clock.format(draft.expiresAtMs) }));
   }
 
-  function showDraft(next) {
-    draft = next;
-    byId('order-draft').hidden = !draft;
-    if (draft) {
-      const { kind, side, asset, amountUsdt, deadlineHours, targetEdgeBps, worstEdgeBps, triggerRefPrice, estimateWait } = draft;
-      const timing = kind === 'stop' ? t('order.stopTiming', { price: formatNumber(triggerRefPrice) })
-        : kind === 'dca' ? t('order.dcaTiming', { hours: formatNumber(deadlineHours) })
-          : t('order.deadlineHours', { hours: formatNumber(deadlineHours) });
-      const edges = kind === 'stop' ? t('order.minEdge', { edge: formatBps(worstEdgeBps) })
-        : t('order.targetAndMinEdge', { target: formatBps(targetEdgeBps), min: formatBps(worstEdgeBps) });
-      setText(byId('draft-description'), `${kindNames[kind]?.()} · ${sideName(side)} ${asset} · ${formatNumber(amountUsdt)} USDT · ${timing} · ${edges}`);
-      const wait = estimateWait.medianWaitMs;
-      setText(byId('draft-wait'), wait === null ? '—' : wait === 0 ? t('order.immediately') : ageLabel(wait / 1_000));
-      setText(byId('draft-probability'), percentage(estimateWait.probability));
-      const origin = { monitor: t('order.samples.monitor'), research: t('order.samples.research') }[estimateWait.source];
-      setText(byId('draft-estimate-source'), origin
-        ? t('order.sampleCount', { origin, count: estimateWait.sampleCount }) : t('order.insufficientSamples'));
+  function renderDraft(draft) {
+    const { kind, side, asset, amountUsdt, deadlineHours, targetEdgeBps, worstEdgeBps, triggerRefPrice, estimateWait } = draft;
+    const timing = kind === 'stop' ? t('order.stopTiming', { price: formatNumber(triggerRefPrice) })
+      : kind === 'trailing_stop' ? t('order.trailingTiming', { pct: formatNumber(draft.trailingBps / 100, 2),
+        price: formatNumber(draft.initialStopPrice) })
+      : kind === 'take_profit' || kind === 'buy_dip' ? t('order.conditionTiming', { price: formatNumber(triggerRefPrice),
+        hours: formatNumber(deadlineHours) })
+      : kind === 'dca' ? t('order.dcaTiming', { hours: formatNumber(deadlineHours) })
+        : t('order.deadlineHours', { hours: formatNumber(deadlineHours) });
+    const edges = kind === 'stop' || kind === 'trailing_stop' ? t('order.minEdge', { edge: formatBps(worstEdgeBps) })
+      : t('order.targetAndMinEdge', { target: formatBps(targetEdgeBps), min: formatBps(worstEdgeBps) });
+    const card = element('article', undefined, 'execution-card draft-card');
+    const heading = element('div', undefined, 'card-heading');
+    heading.append(element('strong', `${kindNames[kind]?.()} · ${sideName(side)} ${asset} · ${formatNumber(amountUsdt)} USDT`));
+    if (draft.source) heading.append(element('span', t(`order.source.${draft.source}`), 'muted'));
+    card.append(heading, element('p', `${timing} · ${edges}`));
+    const wait = estimateWait.medianWaitMs;
+    const waitLabel = wait === null ? '—' : wait === 0 ? t('order.immediately') : ageLabel(wait / 1_000);
+    card.append(element('p', `${t('order.expectedWait')} · ${waitLabel} / ${t('order.probability')} · ${percentage(estimateWait.probability)}`));
+    const origin = { monitor: t('order.samples.monitor'), research: t('order.samples.research') }[estimateWait.source];
+    card.append(element('p', origin ? t('order.sampleCount', { origin, count: estimateWait.sampleCount }) : t('order.insufficientSamples'), 'muted'),
+      element('p', t('order.confirmBy', { time: clock.format(draft.expiresAtMs) }), 'muted'));
+    const actions = element('div', undefined, 'wallet-actions');
+    for (const action of ['confirm', 'discard']) {
+      const button = element('button', action === 'confirm' ? t('common.confirm') : t('order.discard'),
+        action === 'confirm' ? 'button button-primary' : 'button');
+      button.type = 'button';
+      button.dataset.draftId = draft.id;
+      button.dataset.action = action;
+      button.dataset.expires = draft.expiresAtMs;
+      actions.append(button);
+    }
+    card.append(actions);
+    return card;
+  }
+
+  function showDrafts() {
+    const key = JSON.stringify([pendingDrafts.map(item => item.id), pendingMessage]);
+    if (key !== shownDrafts) {
+      const rows = pendingDrafts.map(renderDraft);
+      if (pendingMessage) rows.push(element('p', t(pendingMessage), 'muted'));
+      pendingList.replaceChildren(...rows);
+      shownDrafts = key;
     }
     updateOrderControls();
   }
@@ -169,6 +250,9 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
     if (decision?.reasonCode === 'STOP_NOT_TRIGGERED' && Number.isFinite(order.triggerRefPrice)) {
       reason += ` ${formatNumber(order.triggerRefPrice)} USDT`;
     }
+    if (decision?.reasonCode === 'TRIGGER_NOT_REACHED' && Number.isFinite(order.trigger?.refPrice)) {
+      reason += ` ${formatNumber(order.trigger.refPrice)} USDT`;
+    }
     const details = [reason];
     if (Number.isFinite(decision?.edgeBps)) details.push(t('order.quotedEdge', { edge: formatBps(decision.edgeBps) }));
     if (Number.isFinite(thresholdBps)) details.push(t('order.currentThreshold', { threshold: formatBps(thresholdBps) }));
@@ -181,7 +265,7 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
     const buy = order.side === 'buy';
     const rawAmount = order.kind === 'dca' ? order.usdtPerPeriodRaw : order.amountInRaw;
     const amount = withUnit(Number(rawAmount) / 10 ** (buy ? 6 : decimals[order.asset]), buy ? 'USDT' : order.asset, 8);
-    const label = `${kindNames[order.kind]?.()} · ${sideName(order.side)} ${order.asset} · ${amount}`;
+    const label = `${kindNames[order.type ?? order.kind]?.()} · ${sideName(order.side)} ${order.asset} · ${amount}`;
     heading.append(element('strong', label), element('span', statusNames[order.status]?.() ?? order.status, 'muted order-status'));
     if (order.status === 'active') {
       const cancel = element('button', t('common.cancel'), 'button');
@@ -236,8 +320,8 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
 
   orderField('kind').addEventListener('change', () => {
     const kind = orderField('kind').value;
-    orderField('deadlineHours').value = kind === 'dca' ? '20' : '24';
-    orderField('maxPremium').value = kind === 'stop' ? '1.00' : '0.30';
+    orderField('deadlineHours').value = kind === 'dca' ? '20' : kind === 'take_profit' || kind === 'buy_dip' ? '12' : '24';
+    orderField('maxPremium').value = kind === 'stop' || kind === 'trailing_stop' ? '1.00' : '0.30';
     syncOrderFields();
   });
   orderField('side').addEventListener('change', syncOrderFields);
@@ -245,33 +329,37 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
     event.preventDefault();
     const value = name => orderField(name).value;
     const kind = value('kind');
+    const stopLike = kind === 'stop' || kind === 'trailing_stop';
     const input = {
       kind, asset: value('asset'), side: value('side'), amountUsdt: Number(value('amountUsdt')),
       worstEdgeBps: -Math.round(Number(value('maxPremium')) * 100),
-      ...(kind === 'stop' ? { triggerRefPrice: Number(value('triggerRefPrice')) }
-        : { deadlineHours: Number(value('deadlineHours')) }),
+      ...(stopLike ? {} : { deadlineHours: Number(value('deadlineHours')) }),
+      ...(kind === 'stop' || kind === 'take_profit' || kind === 'buy_dip' ? { triggerRefPrice: Number(value('triggerRefPrice')) } : {}),
+      ...(kind === 'trailing_stop' ? { trailingPct: Number(value('trailingPct')) } : {}),
     };
+    let createdId;
     void editOrder(async () => {
-      showDraft(await post('/api/orders/draft', input));
+      const draft = await post('/api/orders/draft', { ...input, source: 'dashboard' });
+      createdId = localDraftId = draft.id;
+      pendingDrafts = [draft, ...pendingDrafts];
+      pendingMessage = '';
+      showDrafts();
       notice(orderFeedback, '');
-    }).then(() => { if (draft) confirmButton.focus(); });
-  });
-  confirmButton.addEventListener('click', () => {
-    if (!draft) return;
-    void editOrder(async () => {
-      await post(`/api/orders/${encodeURIComponent(draft.id)}/confirm`, { confirm: true });
-      showDraft(null);
-      notice(orderFeedback, () => t('order.confirmed'), 'positive');
+    }).then(() => {
+      if (createdId) pendingList.querySelector(`button[data-draft-id="${CSS.escape(createdId)}"][data-action="confirm"]`)?.focus();
     });
   });
-  discardButton.addEventListener('click', () => {
-    if (!draft) return;
+  pendingList.addEventListener('click', event => {
+    const button = event.target.closest('button[data-draft-id]');
+    if (!button || button.disabled) return;
+    const id = button.dataset.draftId;
+    const confirm = button.dataset.action === 'confirm';
     void editOrder(async () => {
-      await post(`/api/orders/${encodeURIComponent(draft.id)}/cancel`, {}).catch(error => {
-        if (error.status !== 404 && error.status !== 410) throw error;
-      });
-      showDraft(null);
-      notice(orderFeedback, () => t('order.draftCancelled'), 'positive');
+      await post(`/api/orders/${encodeURIComponent(id)}/${confirm ? 'confirm' : 'cancel'}`, confirm ? { confirm: true } : { draftOnly: true });
+      pendingDrafts = pendingDrafts.filter(item => item.id !== id);
+      pendingMessage = pendingDrafts.length ? '' : 'order.noDrafts';
+      showDrafts();
+      notice(orderFeedback, () => confirm ? t('order.confirmed') : t('order.draftCancelled'), 'positive');
     });
   });
   orderList.addEventListener('click', event => {
@@ -299,7 +387,7 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
     fields.form.addEventListener('submit', event => {
       event.preventDefault();
       const values = Object.fromEntries(settingNames.map(name => [name, Number(settings[name].value)]));
-      void editAutoGap(asset, { enabled: card.config.enabled, ...values }, true);
+      void editAutoGap(asset, { enabled: card.config.enabled, ...settingsBody(values) }, true);
     });
     byId('autogap-cards').append(template);
     return [asset, card];
@@ -331,8 +419,10 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
         setText(fields.drift, withUnit(model.pnl.inventoryDriftUsdt, 'USDT', 4));
         withTone(fields.edge, model.pnl.edgeCaptureUsdt);
         withTone(fields.drift, model.pnl.inventoryDriftUsdt);
+        card.model = model;
+        setText(fields.reason, autoGapReason(model));
         if (!card.dirty && !card.busy) {
-          for (const name of settingNames) card.settings[name].value = card.config[name];
+          for (const name of settingNames) card.settings[name].value = settingValue(card.config, name);
         }
       }
       updateAutoControls(card);
@@ -417,8 +507,8 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
 
   async function refresh() {
     const version = mutationVersion;
-    const [risk, orders, autoGap, score] = await Promise.allSettled(
-      ['/api/risk', '/api/orders', '/api/autogap', '/api/scoreboard'].map(path => getJson(path)),
+    const [risk, orders, autoGap, score, drafts] = await Promise.allSettled(
+      ['/api/risk', '/api/orders', '/api/autogap', '/api/scoreboard', '/api/orders/drafts'].map(path => getJson(path)),
     );
     if (version !== mutationVersion) return;
     const unavailable = result => result.reason?.status === 503;
@@ -437,6 +527,14 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
       updateOrderControls();
     };
     renderOrders();
+    if (drafts.status === 'fulfilled') {
+      pendingDrafts = drafts.value;
+      pendingMessage = pendingDrafts.length ? '' : 'order.noDrafts';
+    } else {
+      pendingDrafts = pendingDrafts.filter(item => item.expiresAtMs > Date.now());
+      pendingMessage = unavailable(drafts) ? 'order.startShadow' : 'order.draftsUnavailable';
+    }
+    showDrafts();
     showAutoGap(autoGap.status === 'fulfilled' ? autoGap.value : null);
     renderScore = () => {
       if (score.status === 'fulfilled') showScoreboard(score.value);
@@ -450,11 +548,13 @@ export function setupExecutionPanels({ assets, getJson, ageLabel, notice, explor
   onLanguageChange(() => {
     renderMode();
     renderOrderLabels();
-    showDraft(draft);
+    shownDrafts = '';
+    showDrafts();
     shownOrders = '';
     renderOrders();
     for (const [asset, card] of Object.entries(autoCards)) {
       card.fields.enabled.setAttribute('aria-label', t('autoGap.toggleLabel', { asset }));
+      if (card.model) setText(card.fields.reason, autoGapReason(card.model));
       renderAutoStatus(card);
     }
     renderScore();

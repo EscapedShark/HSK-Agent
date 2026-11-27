@@ -41,7 +41,7 @@ export function createChatRoute(backend: AgentBackend, createChatAgent: ChatAgen
         guidance: "请在仓库根目录的 .env 中设置 OPENAI_API_KEY，保存后直接重试，无需重启引擎。",
       } };
     }
-    const { sessionId, message } = body;
+    const { sessionId, message, language } = body;
     if (typeof sessionId !== "string" || !sessionId.trim() || sessionId.length > 128) {
       throw new RequestError(400, "sessionId 必须是 1 到 128 个字符的非空字符串。");
     }
@@ -57,7 +57,9 @@ export function createChatRoute(backend: AgentBackend, createChatAgent: ChatAgen
     }
     active = current;
     try {
-      return { status: 200, body: redactJson(await current.agent.chat(sessionId, message), current.apiKey) };
+      // The dashboard language only decides replies to messages without letters, such as "50".
+      const options = typeof language === "string" && language.length <= 16 ? { language } : {};
+      return { status: 200, body: redactJson(await current.agent.chat(sessionId, message, options), current.apiKey) };
     } catch (error) {
       // OpenAIError messages are fixed, localized strings (auth, quota, timeout), safe to show.
       throw new RequestError(500, error instanceof OpenAIError ? error.message : "对话服务暂时不可用，请稍后再试。");

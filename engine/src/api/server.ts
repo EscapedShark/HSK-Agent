@@ -13,7 +13,11 @@ import type { ChatAgentFactory } from "./chat.ts";
 import { createContractReader } from "./contract.ts";
 import type { ContractOptions } from "./contract.ts";
 import { createHistoryReader, marketRecord, readMarket } from "./logs.ts";
+import { createRadarRoutes } from "./radar.ts";
+import type { RadarController } from "./radar.ts";
 import { readLocalJson, RequestError } from "./request.ts";
+import { createReviewDeps, createReviewRoutes } from "./review.ts";
+import type { Reviewer } from "../agent/review.ts";
 import { createRunnerRoutes } from "./runner.ts";
 import type { RunnerApi } from "./runner.ts";
 
@@ -130,12 +134,15 @@ async function serveStatic(pathname: string, response: ServerResponse) {
 type ApiRoute = { method: "GET"; run: (query: URLSearchParams) => unknown }
   | { method: "POST"; run: ReturnType<typeof createChatRoute> };
 
-export function createServer({ logDir = DEFAULT_LOG_DIR, now = Date.now, runner, createChatAgent, contract }: {
+export function createServer({ logDir = DEFAULT_LOG_DIR, now = Date.now, runner, createChatAgent, contract, reviewer, radar }: {
   logDir?: string;
   now?: () => number;
   runner?: RunnerApi;
   createChatAgent?: ChatAgentFactory;
   contract?: ContractOptions;
+  /** The background AI review; it needs a runner for its snapshots and to apply accepted proposals. */
+  reviewer?: Reviewer;
+  radar?: RadarController;
 } = {}) {
   logDir = resolve(logDir);
   const startedAt = performance.now();
@@ -147,19 +154,28 @@ export function createServer({ logDir = DEFAULT_LOG_DIR, now = Date.now, runner,
     return market.length === 0 ? readMarket(logDir, nowMs)
       : Object.fromEntries(market.map(([asset, record]) => [asset, marketRecord(record, nowMs)]));
   }
+  if (reviewer && runner) reviewer.attach(createReviewDeps({ runner, now, readMarket: readCurrentMarket, readHistory, radar }));
+  const findReviewRoute = createReviewRoutes(runner ? reviewer : undefined);
+  const findRadarRoute = createRadarRoutes(runner, radar, now);
 
   // Keep the agent's tool argument and result mapping. Its requests go directly
   // to the shared runner routes when available, including their draft store.
-  const backend = new HttpAgentBackend({ fetch: async (input, init) => {
+  const backend = new HttpAgentBackend({ draftSource: "chat", fetch: async (input, init) => {
     const url = new URL(String(input));
     if (runner) {
       const { pathname } = parseTarget(url.pathname);
       try {
         if (pathname === "/api/market") return new Response(stringifyJson(await readCurrentMarket()));
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+        const featureRoute = findReviewRoute(pathname) ?? findRadarRoute(pathname);
+        if (featureRoute) {
+          if (featureRoute.method !== method) return new Response(null, { status: 405 });
+          return new Response(stringifyJson(await featureRoute.run(body)));
+        }
         const route = findRunnerRoute(pathname);
         if (!route) return new Response(null, { status: 404 });
-        if (route.method !== init?.method) return new Response(null, { status: 405 });
-        const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
+        if (route.method !== method) return new Response(null, { status: 405 });
         return new Response(stringifyJson(await route.run(runner, body)));
       } catch (error) {
         if (!(error instanceof RequestError)) throw error;
@@ -208,15 +224,19 @@ export function createServer({ logDir = DEFAULT_LOG_DIR, now = Date.now, runner,
       const { pathname, query } = parseTarget(request.url ?? "");
       const route = routes.get(pathname);
       const runnerRoute = findRunnerRoute(pathname);
-      if (!route && !runnerRoute && (pathname === "/api" || pathname.startsWith("/api/"))) {
+      const featureRoute = findReviewRoute(pathname) ?? findRadarRoute(pathname);
+      if (!route && !runnerRoute && !featureRoute && (pathname === "/api" || pathname.startsWith("/api/"))) {
         throw new RequestError(404, "not found");
       }
-      const method = runnerRoute?.method ?? route?.method ?? "GET";
+      const method = featureRoute?.method ?? runnerRoute?.method ?? route?.method ?? "GET";
       if (request.method !== method) {
         response.setHeader("Allow", method);
         throw new RequestError(405, "method not allowed");
       }
-      if (runnerRoute) {
+      if (featureRoute) {
+        const body = method === "POST" ? await readLocalJson(request, server.address()) : {};
+        sendJson(response, 200, await featureRoute.run(body));
+      } else if (runnerRoute) {
         if (!runner) throw new RequestError(503, "runner not running");
         const body = method === "POST" ? await readLocalJson(request, server.address()) : {};
         sendJson(response, 200, await runnerRoute.run(runner, body));

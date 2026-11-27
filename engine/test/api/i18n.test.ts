@@ -12,13 +12,14 @@ function checkKeys(source: string, pattern: RegExp, filename: string) {
   }
 }
 
-test("both dashboard languages define the same keys and placeholder names", () => {
+test("all three dashboard languages define the same keys and placeholder names", () => {
   const englishKeys = Object.keys(dictionaries.en).sort();
-  const chineseKeys = Object.keys(dictionaries["zh-CN"]).sort();
-  assert.deepEqual(englishKeys, chineseKeys);
   const placeholders = (message: string) => [...message.matchAll(/\{(\w+)\}/g)].map(([, name]) => name).sort();
-  for (const key of englishKeys) {
-    assert.deepEqual(placeholders(dictionaries.en[key]), placeholders(dictionaries["zh-CN"][key]), key);
+  for (const language of ["zh-CN", "ko"]) {
+    assert.deepEqual(Object.keys(dictionaries[language]).sort(), englishKeys, language);
+    for (const key of englishKeys) {
+      assert.deepEqual(placeholders(dictionaries.en[key]), placeholders(dictionaries[language][key]), `${language} ${key}`);
+    }
   }
 });
 
@@ -43,6 +44,10 @@ test("translations fill named placeholders and preserve the supplied values", (c
   setLanguage("en");
   assert.equal(t("scoreboard.totals", params), "Total vs exchange · +50.5 bps · 0 USDT");
   assert.equal(t("order.failed", { error: rawServerError }), `Action failed · ${rawServerError}`);
+
+  setLanguage("ko");
+  assert.match(t("scoreboard.totals", params), /\+50\.5 bps · 0 USDT/);
+  assert.match(t("review.title"), /AI/);
 
   setLanguage("zh-CN");
   assert.equal(t("scoreboard.totals", params), "相对交易所合计 · +50.5 bps · 0 USDT");

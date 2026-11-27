@@ -39,10 +39,23 @@ export interface SmartOrderSettings {
   readonly forceCompleteAtDeadline: boolean;
 }
 
+/** A condition on the exchange reference that must be met before a smart order starts executing.
+ * take_profit sells once the exchange rises to the price; buy_dip buys once it falls to it. After the trigger
+ * the order runs as a normal smart order for windowMs, so it still waits for the lagging pool. */
+export interface ConditionTrigger {
+  readonly kind: 'take_profit' | 'buy_dip';
+  readonly direction: 'above' | 'below';
+  readonly refPrice: number;
+  readonly windowMs: number;
+  readonly expiresAtMs: number;
+}
+
 export interface SmartOrder extends OrderState, SmartOrderSettings {
   readonly kind: 'smart';
   readonly deadlineMs: number;
   readonly deadlineAttemptedAtMs?: number;
+  readonly trigger?: ConditionTrigger;
+  readonly triggeredAtMs?: number;
 }
 
 export interface StopOrder extends OrderState {
@@ -52,6 +65,9 @@ export interface StopOrder extends OrderState {
   readonly maxDiscountBps: number;
   readonly urgentWindowMs: number;
   readonly triggeredAtMs?: number;
+  /** Trailing stop: the trigger stays this many bps below the highest exchange reference seen. */
+  readonly trailingBps?: number;
+  readonly peakRefPrice?: number;
 }
 
 export interface DcaPlan {
@@ -96,6 +112,7 @@ export type ReasonCode =
   | 'ENGINE_PAUSED' | 'CONTRACT_PAUSED' | 'RISK_BLOCKED' | 'GAS_LOW'
   | 'FILL_COOLDOWN' | 'SAME_BLOCK' | 'DAILY_LIMIT_REACHED'
   | 'STOP_NOT_TRIGGERED' | 'STOP_TRIGGERED' | 'STOP_WINDOW_EXPIRED' | 'STOP_EDGE_ACCEPTED'
+  | 'TRIGGER_NOT_REACHED' | 'CONDITION_TRIGGERED' | 'TRIGGER_EXPIRED'
   | 'DEADLINE_EXPIRED' | 'DEADLINE_ATTEMPT_USED' | 'DEADLINE_EDGE_ACCEPTED'
   | 'CLIP_UNAVAILABLE' | 'QUOTE_UNAVAILABLE' | 'EDGE_BELOW_THRESHOLD' | 'EDGE_ACCEPTED';
 
@@ -110,4 +127,6 @@ export interface Decision {
   readonly reasonText: string;
   readonly deadlineAttemptedAtMs?: number;
   readonly triggeredAtMs?: number;
+  /** A trailing stop's new peak; applied even when the decision is to wait. */
+  readonly peakRefPrice?: number;
 }

@@ -3,6 +3,8 @@ import {
 } from './lib.js';
 import { setupExecutionPanels } from './execution.js';
 import { setupChatPanel } from './chat.js';
+import { setupReviewPanel } from './review.js';
+import { setupRadarPanel } from './radar.js';
 import { setupOwnerPanel } from './owner.js';
 import { applyStaticText, getLanguage, onLanguageChange, setLanguage, t } from './i18n.js';
 
@@ -18,10 +20,16 @@ function setText(element, text) {
 
 document.documentElement.lang = getLanguage();
 applyStaticText();
-onLanguageChange(() => applyStaticText());
-byId('language-toggle').addEventListener('click', () => {
-  setLanguage(getLanguage() === 'en' ? 'zh-CN' : 'en');
+const languageButtons = [...document.querySelectorAll('[data-lang]')];
+function markLanguage() {
+  for (const button of languageButtons) button.setAttribute('aria-pressed', String(button.dataset.lang === getLanguage()));
+}
+markLanguage();
+onLanguageChange(() => {
+  applyStaticText();
+  markLanguage();
 });
+for (const button of languageButtons) button.addEventListener('click', () => setLanguage(button.dataset.lang));
 
 function cards(templateId, containerId) {
   const template = byId(templateId);
@@ -398,6 +406,8 @@ detectMetaMask();
 window.addEventListener('ethereum#initialized', detectMetaMask, { once: true });
 const refreshExecution = setupExecutionPanels({ assets: ASSETS, getJson, ageLabel, notice, explorerUrl });
 setupChatPanel({ getJson, notice, refreshExecution });
+setupReviewPanel({ getJson, notice, refreshExecution });
+setupRadarPanel({ getJson });
 setupOwnerPanel({ getJson, notice, findMetaMask, networkConfig });
 onLanguageChange(() => {
   if (marketView) renderMarket(marketView);

@@ -16,19 +16,32 @@ export type ChatMessage = AssistantMessage
 
 export const OPENAI_UNAVAILABLE = "对话服务暂时不可用，请稍后再试。";
 
-export class OpenAIError extends Error {}
+export type OpenAIErrorCode = "unavailable" | "auth" | "quota" | "timeout";
+
+export class OpenAIError extends Error {
+  readonly code: OpenAIErrorCode;
+
+  constructor(message: string, code: OpenAIErrorCode = "unavailable") {
+    super(message);
+    this.code = code;
+  }
+}
 
 function httpError(status: number) {
-  if (status === 401 || status === 403) return new OpenAIError("对话服务鉴权失败，请检查服务端配置。");
-  if (status === 429) return new OpenAIError("对话服务请求过多或配额不足，请稍后再试。");
+  if (status === 401 || status === 403) return new OpenAIError("对话服务鉴权失败，请检查服务端配置。", "auth");
+  if (status === 429) return new OpenAIError("对话服务请求过多或配额不足，请稍后再试。", "quota");
   return new OpenAIError(OPENAI_UNAVAILABLE);
 }
 
-function parseMessage(payload: unknown): AssistantMessage {
+function firstMessage(payload: unknown) {
   const data = payload as { choices?: { message?: Record<string, unknown> }[] } | null;
   const message = data?.choices?.[0]?.message;
   if (message?.role !== "assistant") throw new OpenAIError(OPENAI_UNAVAILABLE);
+  return message;
+}
 
+function parseMessage(payload: unknown): AssistantMessage {
+  const message = firstMessage(payload);
   let toolCalls: ToolCall[] | undefined;
   if (message.tool_calls !== undefined && message.tool_calls !== null) {
     if (!Array.isArray(message.tool_calls)) throw new OpenAIError(OPENAI_UNAVAILABLE);
@@ -54,42 +67,61 @@ export function createOpenAIClient({ fetch: transport = globalThis.fetch, timeou
     throw new Error("对话服务超时设置无效。");
   }
   const { apiKey, model, endpoint } = loadOpenAIConfig();
+
+  async function post<T>(body: Record<string, unknown>, parse: (payload: unknown) => T): Promise<T> {
+    try {
+      return await withTimeout(timeoutMs, async signal => {
+        let response: Response;
+        try {
+          response = await transport(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+            body: JSON.stringify({ model, ...body, store: false }),
+            redirect: "error", signal,
+          });
+        } catch {
+          throw new OpenAIError(OPENAI_UNAVAILABLE);
+        }
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw httpError(response.status);
+        }
+        // Untyped provider payloads and transport errors are never returned to callers.
+        let payload: unknown;
+        try {
+          payload = await response.json();
+        } catch {
+          throw new OpenAIError(OPENAI_UNAVAILABLE);
+        }
+        return parse(payload);
+      }, () => new OpenAIError("对话服务请求超时，请稍后再试。", "timeout"));
+    } catch (error) {
+      if (error instanceof OpenAIError) throw error;
+      throw new OpenAIError(OPENAI_UNAVAILABLE);
+    }
+  }
+
   return {
+    model,
     redact: (text: string) => redactSecrets(text, apiKey),
-    async complete(messages: readonly ChatMessage[], allowTools: boolean): Promise<AssistantMessage> {
-      try {
-        return await withTimeout(timeoutMs, async signal => {
-          let response: Response;
-          try {
-            response = await transport(endpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-              body: JSON.stringify({
-                model, messages, tools: TOOL_DEFINITIONS, parallel_tool_calls: false,
-                tool_choice: allowTools ? "auto" : "none", store: false,
-              }),
-              redirect: "error", signal,
-            });
-          } catch {
-            throw new OpenAIError(OPENAI_UNAVAILABLE);
-          }
-          if (!response.ok) {
-            void response.body?.cancel().catch(() => {});
-            throw httpError(response.status);
-          }
-          // Untyped provider payloads and transport errors are never returned to callers.
-          let payload: unknown;
-          try {
-            payload = await response.json();
-          } catch {
-            throw new OpenAIError(OPENAI_UNAVAILABLE);
-          }
-          return parseMessage(payload);
-        }, () => new OpenAIError("对话服务请求超时，请稍后再试。"));
-      } catch (error) {
-        if (error instanceof OpenAIError) throw error;
-        throw new OpenAIError(OPENAI_UNAVAILABLE);
-      }
+    complete(messages: readonly ChatMessage[], allowTools: boolean): Promise<AssistantMessage> {
+      return post({
+        messages, tools: TOOL_DEFINITIONS, parallel_tool_calls: false, tool_choice: allowTools ? "auto" : "none",
+      }, parseMessage);
+    },
+    /** One structured answer without tools, validated by the provider against a strict JSON schema. */
+    completeJson(messages: readonly ChatMessage[], name: string, schema: Record<string, unknown>): Promise<unknown> {
+      return post({
+        messages, response_format: { type: "json_schema", json_schema: { name, schema, strict: true } },
+      }, payload => {
+        const message = firstMessage(payload);
+        if (typeof message.content !== "string" || !message.content.trim()) throw new OpenAIError(OPENAI_UNAVAILABLE);
+        try {
+          return JSON.parse(message.content) as unknown;
+        } catch {
+          throw new OpenAIError(OPENAI_UNAVAILABLE);
+        }
+      });
     },
   };
 }

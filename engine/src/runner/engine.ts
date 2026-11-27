@@ -121,6 +121,8 @@ export function createRunner({
   const collector = monitor ?? createMonitor({ rpc, intervalMs, now });
   const makeQuotes = quoteProviderForBlock ?? ((block, signal) => createLiveQuoteProvider(rpc, block, signal));
   let market: Market = {};
+  // Live only: the executor contract's token balances from the latest chain read, for rebalancing plans.
+  let lastBalances: Readonly<Record<Asset | 'USDT', bigint | null>> | null = null;
   const lastPoolMids: Partial<Record<Asset, number>> = {};
   let stateQueue = Promise.resolve();
   let pendingTick: ReturnType<typeof runTick> | undefined;
@@ -161,6 +163,7 @@ export function createRunner({
       sources: record.sources.map(item => item.error ? { ...item, error: redactError(item.error) } : item),
       flags: { ...record.flags, sourceErrors: record.flags.sourceErrors.map(item => ({ ...item, error: redactError(item.error) })) },
     }));
+    if (chain) lastBalances = { ...chain.balances };
     signal?.throwIfAborted();
     if (monitorLogDir && records.length) await appendMonitorTick(monitorLogDir, records);
     const tickMarket: Market = {};
@@ -452,7 +455,8 @@ export function createRunner({
     return pendingTick;
   }
 
-  return { mode, evidence: evidenceLabel, store, riskLimits, withState, getMarket: () => ({ ...market }), captureArrival, tick };
+  return { mode, evidence: evidenceLabel, store, riskLimits, withState, getMarket: () => ({ ...market }), captureArrival, tick,
+    balances: () => lastBalances };
 }
 
 export type Runner = ReturnType<typeof createRunner>;

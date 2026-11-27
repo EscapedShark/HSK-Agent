@@ -4,12 +4,19 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getAddress, isAddress } from 'viem';
 import { createServer } from '../api/server.ts';
+import { createRadarController } from '../api/radar.ts';
+import { recentReference } from '../api/runner.ts';
 import type { RunnerApi } from '../api/runner.ts';
-import { DEFAULT_LOG_DIR } from '../config.ts';
+import { RpcClient } from '../chain/rpc.ts';
+import { ASSETS, DEFAULT_LOG_DIR } from '../config.ts';
 import { loadDeployment } from '../exec/deployment.ts';
 import { expectedChainId, readPreflight, validateMarketIdentity } from '../exec/preflight.ts';
 import { publicSettings, redactError } from '../exec/security.ts';
-import { openStateStore } from '../store/index.ts';
+import { readDotEnv } from '../agent/env.ts';
+import { createReviewer } from '../agent/review.ts';
+import { createReviewCompleter } from '../api/review.ts';
+import { createRadar } from '../radar/index.ts';
+import { DEFAULT_STATE_DIR, openStateStore } from '../store/index.ts';
 import { createRunner } from './engine.ts';
 import { claimLiveExecution, openLiveState } from './live-state.ts';
 import { marketRpc } from './market-rpc.ts';
@@ -75,7 +82,8 @@ export function parseArgs(args: readonly string[]) {
 async function startRunner(options: ReturnType<typeof parseArgs>) {
   const { mode, intervalMs } = options;
   if (mode === 'shadow') {
-    return { runner: createRunner({ store: await openStateStore(), intervalMs, monitorLogDir: options.monitorLogDir }) };
+    return { runner: createRunner({ store: await openStateStore(), intervalMs, monitorLogDir: options.monitorLogDir }),
+      stateDir: DEFAULT_STATE_DIR };
   }
   // A subprocess spawned by the offline suite must never inherit a configured trading venue.
   if (process.env.NODE_TEST_CONTEXT && (!options.rpcUrl || !options.executorAddress
@@ -111,7 +119,7 @@ async function startRunner(options: ReturnType<typeof parseArgs>) {
     console.log(JSON.stringify({ mode, evidence: executor.evidence, stateDir: dir, maxNotionalUsdtRaw: String(executor.maxNotionalUsdtRaw),
       activeOrders: Object.values(store.state.orders).filter(order => order.status === 'active').length,
       enabledAutoGap: Object.entries(store.state.autoGap).filter(([, entry]) => entry.config.enabled).map(([asset]) => asset) }));
-    return { runner, logDir, release, contract: { env: {
+    return { runner, logDir, release, stateDir: dir, contract: { env: {
       HSK_CHAIN_ID: String(chainId), HSK_RPC_URL: rpcUrl, HSK_TESTNET_RPC_URL: rpcUrl, EXECUTOR_ADDRESS: executorAddress,
     } } };
   } catch (error) {
@@ -126,9 +134,32 @@ async function main() {
   const controller = new AbortController();
   const { signal } = controller;
   const stop = () => controller.abort();
-  const { runner, logDir, release, contract } = await startRunner(options);
+  const { runner, logDir, release, contract, stateDir } = await startRunner(options);
+  // AI review: hourly and after market events. AI_REVIEW=off disables it; AI_REVIEW_MINUTES sets the interval.
+  // Like the OpenAI settings, a non-empty value in the project's .env wins over the process environment.
+  let fileEnv: Record<string, string> = {};
+  try { fileEnv = readDotEnv(); } catch { /* the review falls back to the process environment */ }
+  const envSetting = (name: string) => fileEnv[name]?.trim() || process.env[name]?.trim() || undefined;
+  const reviewSetting = envSetting('AI_REVIEW')?.toLowerCase();
+  const reviewMinutes = Number(envSetting('AI_REVIEW_MINUTES') ?? 60);
+  const reviewer = once ? undefined : createReviewer({
+    dir: stateDir, createCompleter: createReviewCompleter,
+    enabled: !['off', '0', 'false', 'no'].includes(reviewSetting ?? ''),
+    intervalMs: Math.max(10, Number.isFinite(reviewMinutes) ? reviewMinutes : 60) * 60_000,
+  });
+  // The directory and venue addresses are mainnet-specific, including the Blockscout balance reads.
+  const radar = !once && (runner.mode === 'shadow' || runner.evidence === 'mainnet live')
+    ? createRadarController(createRadar({
+      rpc: new RpcClient(contract ? { url: contract.env.HSK_RPC_URL } : {}), fetch, now: Date.now,
+      cachePath: join(stateDir, 'radar-pools.json'), sizesUsdt: [1, 5, 20],
+      getPrices: () => {
+        const market = runner.getMarket();
+        const nowMs = Date.now();
+        return Object.fromEntries(ASSETS.map(asset => [asset, recentReference(market, asset, nowMs)]));
+      },
+    })) : undefined;
   // The API consumes this field as a display string; its existing declaration only names shadow.
-  const server = createServer({ runner: runner as RunnerApi, logDir, contract });
+  const server = createServer({ runner: runner as RunnerApi, logDir, contract, reviewer, radar });
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   try {
@@ -144,11 +175,14 @@ async function main() {
       const summary = await runner.tick(signal);
       console.log(JSON.stringify(summary));
       if (once) break;
+      radar?.start();
+      reviewer?.afterTick();
       await delay(Math.max(0, intervalMs - (performance.now() - start)), undefined, { signal });
     }
   } catch (error) {
     if (!signal.aborted || !(error instanceof Error && error.name === 'AbortError')) throw error;
   } finally {
+    await radar?.stop();
     try {
       if (server.listening) {
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

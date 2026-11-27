@@ -411,3 +411,36 @@ dd { overflow-wrap: anywhere; }
 @media (prefers-contrast: more) {
   :root { --line: #787f8a; --muted: #d0d6e0; }
 }
+
+/* AI review and proposal cards */
+.review-subtitle { margin: 0 0 0.4rem; font-size: 0.85rem; line-height: 1.5; }
+.review-body { display: grid; gap: 0.6rem; margin: 0.6rem 0; }
+.review-body h4 { margin: 0.3rem 0 0; font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+.review-headline { margin: 0; font-size: 1rem; line-height: 1.55; }
+.review-risk { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; font-size: 0.75rem; font-weight: 650; background: var(--surface); vertical-align: 0.1em; }
+.review-risk-normal { color: var(--positive); }
+.review-risk-watch { color: var(--warning); }
+.review-risk-act { color: var(--negative); }
+.review-observations, .proposal-lines { margin: 0.2rem 0; padding-left: 1.1rem; display: grid; gap: 0.3rem; line-height: 1.5; }
+.review-proposal h4 { margin: 0 0 0.35rem; font-size: 0.9rem; color: inherit; line-height: 1.45; }
+.review-status { margin: 0.4rem 0 0; font-size: 0.8rem; color: var(--muted); }
+.review-status-applied, .review-status-auto_applied { color: var(--positive); }
+.review-status-failed { color: var(--negative); }
+.review-hash { margin: 0; font-size: 0.72rem; }
+.review-autopilot { margin-top: 0.3rem; }
+.review-autopilot-help { margin: 0.3rem 0 0; font-size: 0.78rem; line-height: 1.5; }
+.button-row { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.55rem; }
+.autogap-reason { margin: 0.45rem 0; font-size: 0.8rem; line-height: 1.45; }
+.draft-card a.button { display: inline-block; text-decoration: none; margin-top: 0.4rem; }
+.language-switch { display: inline-flex; gap: 0.25rem; }
+.language-switch .button[aria-pressed="true"] { border-color: var(--positive); color: var(--positive); }
+
+.radar-body { display: grid; gap: 0.9rem; min-width: 0; margin-top: 0.7rem; }
+.radar-body:empty { margin: 0; }
+.radar-body > * { min-width: 0; }
+#radar caption, #radar summary { font-size: 0.92rem; font-weight: 650; }
+#radar caption { text-align: left; padding-bottom: 0.25rem; }
+#radar summary { cursor: pointer; margin: 0.85rem 0 0.35rem; }
+.radar-body p, .proposal-replay { font-size: 0.85rem; line-height: 1.5; }
+#radar .scoreboard td:first-child { white-space: normal; }
+.proposal-replay { margin: 0.4rem 0; }

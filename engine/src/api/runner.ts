@@ -1,4 +1,5 @@
-import { AUTO_GAP_DEFAULTS } from '../autogap/config.ts';
+import { compareAutoGap } from '../autogap/backtest.ts';
+import { AUTO_GAP_LIMITS, URGENT_EXIT_EDGE_BPS } from '../autogap/config.ts';
 import { ASSETS, USDT } from '../config.ts';
 import type { Asset } from '../config.ts';
 import type { MonitorRecord } from '../monitor.ts';
@@ -12,6 +13,7 @@ import { buildScoreboard, SHADOW_EVIDENCE } from '../store/index.ts';
 import type { EngineState, RecordedDecision, StateStore } from '../store/index.ts';
 import { createDraft, HOUR_MS, numberInRange, parseAsset } from './drafts.ts';
 import type { OrderDraft } from './drafts.ts';
+import { holdingsFromBalances, parseHoldings, parseTargets, planRebalance, REBALANCE_DEFAULTS } from './rebalance.ts';
 import { readOrderReport, reliableReference } from './reports.ts';
 import { RequestError } from './request.ts';
 
@@ -24,6 +26,8 @@ export interface RunnerApi {
   readonly store: StateStore;
   readonly riskLimits: RiskLimits;
   getMarket(): Partial<Record<Asset, MonitorRecord>>;
+  /** Live mode: the executor contract's token balances from the latest chain read. */
+  balances?(): Readonly<Record<string, bigint | null>> | null;
   withState<T>(callback: () => Promise<T>): Promise<T>;
   captureArrival(order: Order): Promise<{ arrivalReference: number | null; immediateQuote: ExecutionAmounts | null }>;
 }
@@ -43,9 +47,16 @@ function lastDecision(record: RecordedDecision | undefined) {
   return { ...record.decision, timestampMs: record.timestampMs, reasonHash: record.reasonHash, execution: record.execution };
 }
 
+/** The order type as the user chose it; conditional and trailing orders are stored as smart and stop orders. */
+function orderType(order: Order) {
+  if (order.kind === 'smart' && order.trigger) return order.trigger.kind;
+  if (order.kind === 'stop' && order.trailingBps !== undefined) return 'trailing_stop';
+  return order.kind;
+}
+
 function publicOrder(order: Order, state: EngineState, nowMs: number) {
   return {
-    ...order, progress: Number(order.filledInRaw) / Number(order.amountInRaw),
+    ...order, type: orderType(order), progress: Number(order.filledInRaw) / Number(order.amountInRaw),
     thresholdBps: order.kind === 'smart' ? thresholdBps(order, nowMs) : -order.maxDiscountBps,
     lastDecision: lastDecision(own(state.lastDecisions, order.id)),
   };
@@ -66,13 +77,62 @@ function listOrders(state: EngineState, nowMs: number) {
   ];
 }
 
-function recentReference(market: Partial<Record<Asset, MonitorRecord>>, asset: Asset, nowMs: number) {
+export function recentReference(market: Partial<Record<Asset, MonitorRecord>>, asset: Asset, nowMs: number) {
   const record = market[asset];
   const age = record ? nowMs - Date.parse(record.timestamp) : Infinity;
   return age >= 0 && age <= 30_000 ? reliableReference(record) : null;
 }
 
-function autoGapOverview(runner: RunnerApi, nowMs: number) {
+type AutoGapEntry = EngineState['autoGap'][Asset];
+type EntryBlock = 'disabled' | 'paused' | 'user_order' | 'inventory_cap' | 'cooldown' | 'no_quote' | 'edge' | null;
+
+/** Why auto-gap is or is not trading right now, in the same terms as the decision rules, so the chat and the AI
+ * review can explain a wait ("needs the pool 0.8% above the exchange, it is 3.1% below"). Quotes are the
+ * monitor's quote nearest the clip size, so the edges are close to, not identical with, the decision's. */
+function autoGapStatus(runner: RunnerApi, asset: Asset, entry: AutoGapEntry, inventoryUsdt: number | null, nowMs: number) {
+  const { config, state } = entry;
+  const record = runner.getMarket()[asset];
+  const quote = [...(record?.quotes ?? [])].filter(item => item && (item.buyEdgeBps !== null || item.sellEdgeBps !== null))
+    .sort((a, b) => Math.abs(a.sizeUsdt - config.clipUsdt) - Math.abs(b.sizeUsdt - config.clipUsdt))[0];
+  const buyEdgeBps = quote?.buyEdgeBps ?? null;
+  const sellEdgeBps = quote?.sellEdgeBps ?? null;
+  const costBasisUsdt = Number(state.costBasisUsdtRaw) / 10 ** USDT.decimals;
+  let exit = null;
+  if (state.inventoryRaw > 0n) {
+    const heldMs = state.openedAtMs === null ? 0 : Math.max(0, nowMs - state.openedAtMs);
+    const rule = heldMs > config.hardUnwindMs ? 'hard_unwind' : heldMs > config.maxHoldMs ? 'soft_unwind' : 'take_profit';
+    const requiredSellEdgeBps = rule === 'take_profit' ? config.takeProfitEdgeBps
+      : rule === 'soft_unwind' ? config.unwindEdgeBps : URGENT_EXIT_EDGE_BPS;
+    const quantity = Number(state.inventoryRaw);
+    const reference = recentReference(runner.getMarket(), asset, nowMs);
+    exit = {
+      rule, requiredSellEdgeBps, currentSellEdgeBps: sellEdgeBps,
+      met: sellEdgeBps !== null && sellEdgeBps >= requiredSellEdgeBps,
+      heldHours: heldMs / HOUR_MS,
+      hoursUntilSoftUnwind: rule === 'take_profit' ? (config.maxHoldMs - heldMs) / HOUR_MS : null,
+      hoursUntilHardUnwind: rule === 'hard_unwind' ? null : (config.hardUnwindMs - heldMs) / HOUR_MS,
+      // The exchange price at which the inventory is worth the cost basis less the stop-loss.
+      stopLossReferencePrice: reference !== null && inventoryUsdt !== null && inventoryUsdt > 0 && quantity > 0
+        ? reference * costBasisUsdt * (1 - config.stopLossBps / 10_000) / inventoryUsdt : null,
+      ifSoldNowUsdt: inventoryUsdt !== null && sellEdgeBps !== null
+        ? state.realizedPnlUsdt + inventoryUsdt * (1 + sellEdgeBps / 10_000) - costBasisUsdt : null,
+    };
+  }
+  const roomUsdt = inventoryUsdt === null ? null : Math.max(0, config.maxInventoryUsdt - inventoryUsdt);
+  const current = runner.store.state;
+  const userOrder = Object.values(current.orders).some(order => order.status === 'active' && order.asset === asset);
+  const coolingDown = state.lastFillMs !== null && nowMs - state.lastFillMs < config.cooldownMs;
+  const blockedBy: EntryBlock = !config.enabled ? 'disabled' : current.risk.killSwitch ? 'paused'
+    : userOrder ? 'user_order' : roomUsdt !== null && roomUsdt < config.minClipUsdt ? 'inventory_cap'
+    : coolingDown ? 'cooldown' : buyEdgeBps === null ? 'no_quote' : buyEdgeBps < config.entryEdgeBps ? 'edge' : null;
+  return {
+    quoteSizeUsdt: quote?.sizeUsdt ?? null,
+    entry: { requiredBuyEdgeBps: config.entryEdgeBps, currentBuyEdgeBps: buyEdgeBps, roomUsdt, blockedBy },
+    exit,
+  };
+}
+
+export function autoGapOverview(runner: RunnerApi, nowMs: number) {
   const { autoGap, lastDecisions } = runner.store.state;
   const market = runner.getMarket();
   const fills = runner.store.fills.filter(fill => fill.strategy === 'autogap');
@@ -86,12 +146,59 @@ function autoGapOverview(runner: RunnerApi, nowMs: number) {
       : entry.state.realizedPnlUsdt + inventoryUsdt - Number(entry.state.costBasisUsdtRaw) / 10 ** USDT.decimals;
     return [asset, { ...entry, inventoryUsdt,
       pnl: { totalUsdt, edgeCaptureUsdt, inventoryDriftUsdt: totalUsdt === null ? null : totalUsdt - edgeCaptureUsdt },
+      status: autoGapStatus(runner, asset, entry, inventoryUsdt, nowMs),
       lastDecision: lastDecision(own(lastDecisions, `autogap:${asset}`)),
     }];
   }));
 }
 
-function orderForDraft(draft: OrderDraft, nowMs: number) {
+/** Merges a settings change onto a config after the same range checks the dashboard form uses. */
+function mergeAutoGapSettings(base: AutoGapEntry['config'], body: JsonBody) {
+  type Key = 'entryEdgeBps' | 'takeProfitEdgeBps' | 'clipUsdt' | 'maxInventoryUsdt' | 'cooldownMs' | 'stopLossBps';
+  const setting = (key: Key, min: number, max: number) =>
+    body[key] === undefined ? base[key] : numberInRange(body[key], key, min, max);
+  const [cooldownMin, cooldownMax] = AUTO_GAP_LIMITS.cooldownMinutes;
+  if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new RequestError(400, 'enabled must be a boolean');
+  const config = { ...base, enabled: typeof body.enabled === 'boolean' ? body.enabled : base.enabled,
+    entryEdgeBps: setting('entryEdgeBps', ...AUTO_GAP_LIMITS.entryEdgeBps),
+    takeProfitEdgeBps: setting('takeProfitEdgeBps', ...AUTO_GAP_LIMITS.takeProfitEdgeBps),
+    clipUsdt: setting('clipUsdt', base.minClipUsdt, AUTO_GAP_LIMITS.clipUsdt[1]),
+    maxInventoryUsdt: setting('maxInventoryUsdt', base.minClipUsdt, AUTO_GAP_LIMITS.maxInventoryUsdt[1]),
+    cooldownMs: setting('cooldownMs', cooldownMin * 60_000, cooldownMax * 60_000),
+    stopLossBps: setting('stopLossBps', ...AUTO_GAP_LIMITS.stopLossBps) };
+  if (![config.entryEdgeBps, config.takeProfitEdgeBps, config.stopLossBps, config.cooldownMs].every(Number.isInteger)) {
+    throw new RequestError(400, 'edges, stop-loss and cooldown must be whole numbers');
+  }
+  if (config.clipUsdt > config.maxInventoryUsdt) throw new RequestError(400, 'clipUsdt cannot exceed maxInventoryUsdt');
+  return config;
+}
+
+/** Validates and saves a settings change; the dashboard form, chat proposals and the AI review all go through here. */
+export function applyAutoGapSettings(runner: RunnerApi, asset: Asset, body: JsonBody, now: () => number) {
+  if (typeof body.enabled !== 'boolean') throw new RequestError(400, 'enabled must be a boolean');
+  return runner.withState(async () => {
+    const current = runner.store.state;
+    const entry = current.autoGap[asset];
+    const config = mergeAutoGapSettings(entry.config, body);
+    await runner.store.commit({ ...current, autoGap: { ...current.autoGap, [asset]: { ...entry, config } } });
+    return autoGapOverview(runner, now())[asset];
+  });
+}
+
+/** Replays the current and the changed settings over the 15-day research samples. Saves nothing. */
+export function backtestAutoGapSettings(runner: RunnerApi, asset: Asset, body: JsonBody) {
+  const current = runner.store.state.autoGap[asset].config;
+  return compareAutoGap(asset, current, mergeAutoGapSettings(current, body));
+}
+
+export function riskOverview(runner: RunnerApi) {
+  const state = runner.store.state.risk;
+  const verdict = assessRisk(state, runner.riskLimits);
+  return { mode: runner.mode, evidence: runner.evidence ?? SHADOW_EVIDENCE, state, limits: runner.riskLimits,
+    verdict, paused: state.killSwitch };
+}
+
+function orderForDraft(draft: OrderDraft, nowMs: number, reference: number | null) {
   const { id, asset, kind, side, amountInRaw, deadlineHours, targetEdgeBps, worstEdgeBps, forceCompleteAtDeadline } = draft;
   const deadlineSpan = Math.round(deadlineHours * HOUR_MS);
   const childDefaults = { targetEdgeBps, worstEdgeBps, forceCompleteAtDeadline };
@@ -101,6 +208,19 @@ function orderForDraft(draft: OrderDraft, nowMs: number) {
   const common = { id, asset, amountInRaw, createdAtMs: nowMs };
   if (kind === 'stop') {
     return createStopOrder({ ...common, triggerRefPrice: draft.triggerRefPrice!, maxDiscountBps: -worstEdgeBps });
+  }
+  if (kind === 'trailing_stop') {
+    // The peak starts at the newest reliable reference, so the stop never begins below the market.
+    const peak = Math.max(reference ?? 0, draft.referenceAtDraft ?? 0);
+    if (!(peak > 0)) throw new RequestError(409, 'a recent reliable exchange reference is required for a trailing stop');
+    return createStopOrder({ ...common, triggerRefPrice: peak, peakRefPrice: peak, trailingBps: draft.trailingBps!,
+      maxDiscountBps: -worstEdgeBps });
+  }
+  if (kind === 'take_profit' || kind === 'buy_dip') {
+    return createSmartOrder({ ...common, ...childDefaults, side, trigger: {
+      kind, direction: kind === 'take_profit' ? 'above' : 'below', refPrice: draft.triggerRefPrice!,
+      windowMs: deadlineSpan, expiresAtMs: nowMs + Math.round(draft.validHours! * HOUR_MS),
+    } });
   }
   return createSmartOrder({ ...common, ...childDefaults, side, deadlineMs: nowMs + deadlineSpan });
 }
@@ -124,7 +244,7 @@ export function createRunnerRoutes(logDir: string, now: () => number) {
         drafts.delete(id);
         throw new RequestError(410, 'draft expired');
       }
-      const order = orderForDraft(draft, timestampMs);
+      const order = orderForDraft(draft, timestampMs, recentReference(runner.getMarket(), draft.asset, timestampMs));
       if (order.kind === 'dca') {
         await runner.store.commit({ ...current, plans: { ...current.plans, [id]: order } });
         drafts.delete(id);
@@ -138,9 +258,10 @@ export function createRunnerRoutes(logDir: string, now: () => number) {
     });
   }
 
-  function cancel(runner: RunnerApi, id: string) {
+  function cancel(runner: RunnerApi, id: string, draftOnly: boolean) {
     return runner.withState(async () => {
       if (drafts.delete(id)) return { id, status: 'cancelled' };
+      if (draftOnly) throw new RequestError(409, 'draft is no longer pending');
       const current = runner.store.state;
       const order = own(current.orders, id);
       const plan = own(current.plans, id);
@@ -164,55 +285,55 @@ export function createRunnerRoutes(logDir: string, now: () => number) {
     });
   }
 
-  function updateAutoGap(runner: RunnerApi, asset: Asset, body: JsonBody) {
-    if (typeof body.enabled !== 'boolean') throw new RequestError(400, 'enabled must be a boolean');
-    const enabled = body.enabled;
-    return runner.withState(async () => {
-      const current = runner.store.state;
-      const entry = current.autoGap[asset];
-      const cap = AUTO_GAP_DEFAULTS.budgetUsdt;
-      const minClip = entry.config.minClipUsdt;
-      const setting = (key: 'entryEdgeBps' | 'takeProfitEdgeBps' | 'clipUsdt' | 'maxInventoryUsdt', min: number, max: number) =>
-        body[key] === undefined ? entry.config[key] : numberInRange(body[key], key, min, max);
-      const config = { ...entry.config, enabled, entryEdgeBps: setting('entryEdgeBps', 0, 1000),
-        takeProfitEdgeBps: setting('takeProfitEdgeBps', 0, 1000), clipUsdt: setting('clipUsdt', minClip, cap),
-        maxInventoryUsdt: setting('maxInventoryUsdt', minClip, cap) };
-      if (!Number.isInteger(config.entryEdgeBps) || !Number.isInteger(config.takeProfitEdgeBps)) {
-        throw new RequestError(400, 'edges must be whole basis points');
-      }
-      if (config.clipUsdt > config.maxInventoryUsdt) throw new RequestError(400, 'clipUsdt cannot exceed maxInventoryUsdt');
-      await runner.store.commit({ ...current, autoGap: { ...current.autoGap, [asset]: { ...entry, config } } });
-      return autoGapOverview(runner, now())[asset];
-    });
-  }
-
-  function risk(runner: RunnerApi) {
-    const state = runner.store.state.risk;
-    const verdict = assessRisk(state, runner.riskLimits);
-    return { mode: runner.mode, evidence: runner.evidence ?? SHADOW_EVIDENCE, state, limits: runner.riskLimits,
-      verdict, paused: state.killSwitch };
-  }
-
   function setPaused(runner: RunnerApi, enabled: boolean) {
     return runner.withState(async () => {
       const current = runner.store.state;
       await runner.store.commit({ ...current, risk: setKillSwitch(current.risk, enabled) });
-      return risk(runner);
+      return riskOverview(runner);
     });
   }
 
   const routes = new Map<string, Route>([
     ['/api/orders', { method: 'GET', run: runner => listOrders(runner.store.state, now()) }],
+    ['/api/orders/drafts', { method: 'GET', run: () => {
+      const timestampMs = now();
+      return [...drafts.values()].filter(draft => draft.expiresAtMs > timestampMs)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        .map(draft => ({ ...draft, type: draft.kind }));
+    } }],
     ['/api/orders/draft', { method: 'POST', run: async (runner, body) => {
       const draft = await createDraft(body, logDir, now, asset => recentReference(runner.getMarket(), asset, now()));
       for (const [id, previous] of drafts) if (previous.expiresAtMs <= draft.createdAtMs) drafts.delete(id);
       drafts.set(draft.id, draft);
       return draft;
     } }],
+    ['/api/orders/rebalance/draft', { method: 'POST', run: async (runner, body) => {
+      const nowMs = now();
+      const targets = parseTargets(body.targets);
+      const contractBalances = runner.balances?.() ?? null;
+      let holdings;
+      if (body.holdings !== undefined) holdings = parseHoldings(body.holdings);
+      else if (contractBalances) holdings = holdingsFromBalances(contractBalances);
+      else throw new RequestError(400, 'holdings are required in shadow mode; live mode reads the contract balances');
+      const reference = (asset: Asset) => recentReference(runner.getMarket(), asset, now());
+      const prices = Object.fromEntries(ASSETS.map(asset => [asset, recentReference(runner.getMarket(), asset, nowMs)]));
+      const bandPct = body.bandPct === undefined ? REBALANCE_DEFAULTS.bandPct : numberInRange(body.bandPct, 'bandPct', 0.5, 20);
+      const plan = planRebalance({ holdings, targets, prices, bandPct });
+      const legDrafts: OrderDraft[] = [];
+      for (const leg of plan.legs) {
+        const draft = await createDraft({ kind: 'smart', asset: leg.asset, side: leg.side, amountUsdt: leg.amountUsdt,
+          deadlineHours: body.deadlineHours ?? REBALANCE_DEFAULTS.deadlineHours, worstEdgeBps: body.worstEdgeBps, source: body.source },
+        logDir, now, reference);
+        legDrafts.push(draft);
+      }
+      for (const [id, previous] of drafts) if (previous.expiresAtMs <= nowMs) drafts.delete(id);
+      for (const draft of legDrafts) drafts.set(draft.id, draft);
+      return { holdingsSource: body.holdings === undefined ? 'contract' : 'provided', plan, drafts: legDrafts };
+    } }],
     ['/api/fills', { method: 'GET', run: runner => runner.store.fills.slice(-RECENT_LIMIT).reverse() }],
     ['/api/scoreboard', { method: 'GET', run: runner => buildScoreboard(runner.store.fills) }],
     ['/api/autogap', { method: 'GET', run: runner => autoGapOverview(runner, now()) }],
-    ['/api/risk', { method: 'GET', run: risk }],
+    ['/api/risk', { method: 'GET', run: riskOverview }],
     ['/api/engine/pause', { method: 'POST', run: runner => setPaused(runner, true) }],
     ['/api/engine/resume', { method: 'POST', run: runner => setPaused(runner, false) }],
   ]);
@@ -223,7 +344,7 @@ export function createRunnerRoutes(logDir: string, now: () => number) {
     const orderAction = /^\/api\/orders\/([^/]+)\/(confirm|cancel)$/.exec(path);
     if (orderAction) {
       const [, id, action] = orderAction;
-      return { method: 'POST', run: (runner, body) => action === 'confirm' ? confirm(runner, id, body) : cancel(runner, id) };
+      return { method: 'POST', run: (runner, body) => action === 'confirm' ? confirm(runner, id, body) : cancel(runner, id, body.draftOnly === true) };
     }
     const orderId = /^\/api\/orders\/([^/]+)$/.exec(path)?.[1];
     if (orderId) return { method: 'GET', run: runner => {
@@ -240,8 +361,10 @@ export function createRunnerRoutes(logDir: string, now: () => number) {
       if (!order) throw new RequestError(404, 'order not found');
       return readOrderReport(order, logDir, now(), own(state.reports, reportId));
     } };
+    const backtestAsset = /^\/api\/autogap\/([^/]+)\/backtest$/.exec(path)?.[1];
+    if (backtestAsset) return { method: 'POST', run: (runner, body) => backtestAutoGapSettings(runner, parseAsset(backtestAsset), body) };
     const autoGapAsset = /^\/api\/autogap\/([^/]+)$/.exec(path)?.[1];
-    if (autoGapAsset) return { method: 'POST', run: (runner, body) => updateAutoGap(runner, parseAsset(autoGapAsset), body) };
+    if (autoGapAsset) return { method: 'POST', run: (runner, body) => applyAutoGapSettings(runner, parseAsset(autoGapAsset), body, now) };
     return undefined;
   };
 }

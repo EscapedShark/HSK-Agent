@@ -3,11 +3,13 @@ import {
   BPS_SCALE, clipAmountRaw, clipNotionalUsdt, edgeBps, effectivePrice, positivePrice,
   thresholdOutputRaw, usdtToRaw,
 } from './amounts.ts';
-import { DCA_PLAN_DEFAULTS, DECISION_DEFAULTS, SMART_ORDER_DEFAULTS, STOP_ORDER_DEFAULTS } from './config.ts';
+import {
+  DCA_PLAN_DEFAULTS, DECISION_DEFAULTS, SMART_ORDER_DEFAULTS, STOP_ORDER_DEFAULTS, TRAILING_STOP_LIMITS,
+} from './config.ts';
 import type { QuoteProvider } from './quotes.ts';
 import type {
-  DcaPlan, Decision, DecisionContext, Fill, Order, OrderSide, ReasonCode, SmartOrder, SmartOrderSettings,
-  Snapshot, StopOrder,
+  ConditionTrigger, DcaPlan, Decision, DecisionContext, Fill, Order, OrderSide, ReasonCode, SmartOrder,
+  SmartOrderSettings, Snapshot, StopOrder,
 } from './types.ts';
 
 interface NewOrder {
@@ -20,10 +22,11 @@ interface NewOrder {
 type NewSmartOrder = NewOrder & Partial<SmartOrderSettings> & {
   readonly side: OrderSide;
   readonly deadlineMs?: number;
+  readonly trigger?: ConditionTrigger;
 };
 
 type NewStopOrder = NewOrder & Pick<StopOrder, 'triggerRefPrice'> &
-  Partial<Pick<StopOrder, 'clipMinUsdt' | 'clipMaxUsdt' | 'maxDiscountBps' | 'urgentWindowMs'>>;
+  Partial<Pick<StopOrder, 'clipMinUsdt' | 'clipMaxUsdt' | 'maxDiscountBps' | 'urgentWindowMs' | 'trailingBps' | 'peakRefPrice'>>;
 
 type NewDcaPlan = Pick<DcaPlan, 'id' | 'asset' | 'usdtPerPeriodRaw' | 'nextRunMs'> &
   Partial<Pick<DcaPlan, 'periodMs' | 'windowMs' | 'childDefaults'>>;
@@ -46,33 +49,50 @@ function initialState(order: NewOrder, clipMinUsdt: number, clipMaxUsdt: number)
 
 export function createSmartOrder(args: NewSmartOrder): SmartOrder {
   const defaults = SMART_ORDER_DEFAULTS;
+  const { trigger } = args;
+  if (trigger !== undefined) {
+    const expected = trigger.kind === 'take_profit' ? { side: 'sell', direction: 'above' } : { side: 'buy', direction: 'below' };
+    if (args.side !== expected.side || trigger.direction !== expected.direction || !positivePrice(trigger.refPrice)
+      || !validTimestamp(trigger.windowMs) || trigger.windowMs === 0 || !validTimestamp(trigger.expiresAtMs)
+      || trigger.expiresAtMs <= args.createdAtMs) {
+      throw new RangeError('Invalid conditional trigger: take-profit sells above a price, buy-the-dip buys below one.');
+    }
+  }
   const {
-    side, deadlineMs = args.createdAtMs + defaults.durationMs, targetEdgeBps = defaults.targetEdgeBps,
+    side, targetEdgeBps = defaults.targetEdgeBps,
     worstEdgeBps = defaults.worstEdgeBps, urgencyStartFraction = defaults.urgencyStartFraction,
     clipMinUsdt = defaults.clipMinUsdt, clipMaxUsdt = defaults.clipMaxUsdt,
     forceCompleteAtDeadline = defaults.forceCompleteAtDeadline,
   } = args;
+  // Until the condition triggers, the deadline is the condition's expiry; the trigger then sets a fresh window.
+  const deadlineMs = trigger?.expiresAtMs ?? args.deadlineMs ?? args.createdAtMs + defaults.durationMs;
   if (!validTimestamp(deadlineMs) || deadlineMs <= args.createdAtMs ||
     !Number.isFinite(targetEdgeBps) || !Number.isFinite(worstEdgeBps) || worstEdgeBps <= -Number(BPS_SCALE) ||
     targetEdgeBps < worstEdgeBps || !(urgencyStartFraction >= 0 && urgencyStartFraction <= 1)) {
     throw new RangeError('Invalid deadline, execution edge bounds or urgency fraction.');
   }
   return { ...initialState(args, clipMinUsdt, clipMaxUsdt), kind: 'smart', side, deadlineMs,
-    targetEdgeBps, worstEdgeBps, urgencyStartFraction, forceCompleteAtDeadline };
+    targetEdgeBps, worstEdgeBps, urgencyStartFraction, forceCompleteAtDeadline, ...(trigger ? { trigger: { ...trigger } } : {}) };
 }
 
 export function createStopOrder(args: NewStopOrder): StopOrder {
   const defaults = STOP_ORDER_DEFAULTS;
   const {
-    triggerRefPrice, maxDiscountBps = defaults.maxDiscountBps, urgentWindowMs = defaults.urgentWindowMs,
-    clipMinUsdt = defaults.clipMinUsdt, clipMaxUsdt = defaults.clipMaxUsdt,
+    maxDiscountBps = defaults.maxDiscountBps, urgentWindowMs = defaults.urgentWindowMs,
+    clipMinUsdt = defaults.clipMinUsdt, clipMaxUsdt = defaults.clipMaxUsdt, trailingBps, peakRefPrice,
   } = args;
+  if (trailingBps !== undefined && (!Number.isInteger(trailingBps) || trailingBps < TRAILING_STOP_LIMITS.minBps
+    || trailingBps > TRAILING_STOP_LIMITS.maxBps || !positivePrice(peakRefPrice))) {
+    throw new RangeError('A trailing stop needs a whole-bps distance in range and a positive peak price.');
+  }
+  // A trailing stop's trigger always follows its peak.
+  const triggerRefPrice = trailingBps === undefined ? args.triggerRefPrice : peakRefPrice! * (1 - trailingBps / 10_000);
   if (!positivePrice(triggerRefPrice) || !validTimestamp(urgentWindowMs) || urgentWindowMs === 0 ||
     !(maxDiscountBps >= 0 && maxDiscountBps < Number(BPS_SCALE))) {
     throw new RangeError('Invalid stop trigger, discount or urgent window.');
   }
   return { ...initialState(args, clipMinUsdt, clipMaxUsdt), kind: 'stop', side: 'sell',
-    triggerRefPrice, maxDiscountBps, urgentWindowMs };
+    triggerRefPrice, maxDiscountBps, urgentWindowMs, ...(trailingBps === undefined ? {} : { trailingBps, peakRefPrice }) };
 }
 
 export function createDcaPlan(args: NewDcaPlan): DcaPlan {
@@ -86,7 +106,9 @@ export function createDcaPlan(args: NewDcaPlan): DcaPlan {
 
 export function thresholdBps(order: SmartOrder, nowMs: number): number {
   if (nowMs >= order.deadlineMs) return order.worstEdgeBps;
-  const urgencyStart = order.createdAtMs + order.urgencyStartFraction * (order.deadlineMs - order.createdAtMs);
+  // A triggered conditional order relaxes from its trigger time, not from when it was placed.
+  const startMs = order.triggeredAtMs ?? order.createdAtMs;
+  const urgencyStart = startMs + order.urgencyStartFraction * (order.deadlineMs - startMs);
   if (nowMs <= urgencyStart) return order.targetEdgeBps;
   const progress = (nowMs - urgencyStart) / (order.deadlineMs - urgencyStart);
   return order.targetEdgeBps + (order.worstEdgeBps - order.targetEdgeBps) * progress;
@@ -136,6 +158,21 @@ export async function decide(order: Order, snapshot: Snapshot, quotes: QuoteProv
   if (order.asset !== snapshot.asset) return result('wait', 'SNAPSHOT_ASSET_MISMATCH', 'This market sample belongs to another asset.');
   if (nowMs < order.createdAtMs) return result('wait', 'ORDER_NOT_STARTED', 'This sample precedes the order creation time.');
 
+  // Conditional smart orders (take-profit, buy-the-dip) wait for the exchange reference to reach their price.
+  if (order.kind === 'smart' && order.trigger && order.triggeredAtMs === undefined) {
+    const { trigger } = order;
+    if (nowMs >= trigger.expiresAtMs) return result('expire', 'TRIGGER_EXPIRED', 'The condition expired before the exchange reached its price.');
+    if (!positivePrice(refMid)) return result('wait', 'REFERENCE_MISSING', 'A valid exchange reference is unavailable.');
+    if (!snapshot.referenceReliable) return result('wait', 'REFERENCE_UNRELIABLE', 'The exchange reference is flagged as unreliable.');
+    const reached = trigger.direction === 'above' ? refMid >= trigger.refPrice : refMid <= trigger.refPrice;
+    if (!reached) {
+      return result('wait', 'TRIGGER_NOT_REACHED', `The exchange reference has not reached ${trigger.refPrice} yet.`);
+    }
+    return { ...result('trigger', 'CONDITION_TRIGGERED',
+      'The exchange reached the condition price. The order now runs as a smart order and waits for the lagging pool.'),
+    triggeredAtMs: nowMs };
+  }
+
   const finalAttempt = order.kind === 'smart' && nowMs >= order.deadlineMs;
   if (finalAttempt) {
     if (!order.forceCompleteAtDeadline) return result('expire', 'DEADLINE_EXPIRED', 'The order reached its deadline.');
@@ -153,7 +190,17 @@ export async function decide(order: Order, snapshot: Snapshot, quotes: QuoteProv
   if (!positivePrice(refMid)) return pause('REFERENCE_MISSING', 'A valid exchange reference is unavailable.');
   if (!snapshot.referenceReliable) return pause('REFERENCE_UNRELIABLE', 'The exchange reference is flagged as unreliable.');
   if (order.kind === 'stop' && order.triggeredAtMs === undefined) {
-    if (refMid > order.triggerRefPrice) return result('wait', 'STOP_NOT_TRIGGERED', 'The exchange reference is still above the stop price.');
+    if (order.trailingBps !== undefined) {
+      // The trigger trails the highest reference seen; a new peak is saved even while waiting.
+      const peak = Math.max(order.peakRefPrice ?? refMid, refMid);
+      const trailingTrigger = peak * (1 - order.trailingBps / 10_000);
+      if (refMid > trailingTrigger) {
+        return { ...result('wait', 'STOP_NOT_TRIGGERED', `The exchange reference is above the trailing stop at ${trailingTrigger}.`),
+          ...(peak > (order.peakRefPrice ?? 0) ? { peakRefPrice: peak } : {}) };
+      }
+    } else if (refMid > order.triggerRefPrice) {
+      return result('wait', 'STOP_NOT_TRIGGERED', 'The exchange reference is still above the stop price.');
+    }
     return { ...result('trigger', 'STOP_TRIGGERED',
       'The exchange reference reached the stop price. The pool may lag the exchange, so the urgent sell window starts now.'),
     triggeredAtMs: nowMs };
@@ -227,6 +274,15 @@ export function applyDecision<T extends Order>(order: T, decision: Decision): T 
   if (order.status !== 'active') return order;
   if (decision.action === 'trigger' && order.kind === 'stop' && order.triggeredAtMs === undefined &&
     decision.triggeredAtMs !== undefined) return { ...order, triggeredAtMs: decision.triggeredAtMs };
+  if (decision.action === 'trigger' && order.kind === 'smart' && order.trigger && order.triggeredAtMs === undefined &&
+    decision.triggeredAtMs !== undefined) {
+    return { ...order, triggeredAtMs: decision.triggeredAtMs, deadlineMs: decision.triggeredAtMs + order.trigger.windowMs };
+  }
+  if (decision.action === 'wait' && order.kind === 'stop' && order.trailingBps !== undefined &&
+    decision.peakRefPrice !== undefined && decision.peakRefPrice > (order.peakRefPrice ?? 0)) {
+    return { ...order, peakRefPrice: decision.peakRefPrice,
+      triggerRefPrice: decision.peakRefPrice * (1 - order.trailingBps / 10_000) };
+  }
   if (decision.action === 'trade' && order.kind === 'smart' && order.deadlineAttemptedAtMs === undefined &&
     decision.deadlineAttemptedAtMs !== undefined) return { ...order, deadlineAttemptedAtMs: decision.deadlineAttemptedAtMs };
   if (decision.action === 'expire') return { ...order, status: 'expired' };

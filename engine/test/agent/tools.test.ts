@@ -18,8 +18,12 @@ function fakeBackend() {
     getReport: record('getReport', {}),
     getScoreboard: record('getScoreboard', {}),
     getAutoGap: record('getAutoGap', {}),
+    getOpportunities: record('getOpportunities', { opportunities: [] }),
+    backtestAutoGap: record('backtestAutoGap', { deltaTotalUsdt: 1 }),
     proposeAutoGapChange: record('proposeAutoGapChange', { applied: false }),
     proposeLimitChange: record('proposeLimitChange', '在 MetaMask 核对限额。'),
+    getAiReview: record('getAiReview', { review: null }),
+    draftRebalance: record('draftRebalance', { plan: {} }),
     safetyCheck: record('safetyCheck', { known: true }),
   };
   return { backend, calls };
@@ -27,8 +31,9 @@ function fakeBackend() {
 
 test('strict tool schemas expose exactly the permitted capabilities', () => {
   assert.deepEqual(TOOL_DEFINITIONS.map(tool => tool.function.name), [
-    'get_market', 'estimate_wait', 'draft_order', 'list_orders', 'cancel_order', 'get_report',
-    'get_scoreboard', 'get_autogap', 'propose_autogap_change', 'propose_limit_change', 'safety_check',
+    'get_market', 'estimate_wait', 'draft_order', 'draft_rebalance', 'list_orders', 'cancel_order', 'get_report',
+    'get_scoreboard', 'get_autogap', 'get_opportunities', 'backtest_autogap', 'propose_autogap_change', 'propose_limit_change',
+    'get_ai_review', 'safety_check',
   ]);
   for (const { type, function: { strict, parameters } } of TOOL_DEFINITIONS) {
     assert.equal(type, 'function');
@@ -40,6 +45,10 @@ test('strict tool schemas expose exactly the permitted capabilities', () => {
   const market = TOOL_DEFINITIONS.find(tool => tool.function.name === 'get_market');
   assert.deepEqual(market?.function.parameters.properties.asset.type, ['string', 'null']);
   assert.ok(market?.function.parameters.properties.asset.enum?.includes(null));
+  const properties = (name: string) => TOOL_DEFINITIONS.find(tool => tool.function.name === name)!.function.parameters.properties;
+  const { enabled, ...parameters } = properties('propose_autogap_change');
+  assert.ok(enabled);
+  assert.deepEqual(properties('backtest_autogap'), parameters);
 });
 
 test('dispatch normalizes nullable arguments and preserves valid zero and false proposals', async () => {
@@ -52,6 +61,11 @@ test('dispatch normalizes nullable arguments and preserves valid zero and false 
     '{"asset":"WETH","enabled":false,"clip_usdt":null,"entry_edge_bps":0}'), { applied: false });
   assert.equal(await dispatchTool(backend, 'propose_limit_change',
     '{"asset":"WETH","max_buy_usdt":0,"max_swaps_per_day":0}'), '在 MetaMask 核对限额。');
+  assert.deepEqual(await dispatchTool(backend, 'propose_autogap_change',
+    '{"asset":"WBTC","cooldown_minutes":30,"stop_loss_bps":200}'), { applied: false });
+  assert.deepEqual(await dispatchTool(backend, 'get_ai_review', '{}'), { review: null });
+  assert.deepEqual(await dispatchTool(backend, 'get_opportunities', '{}'), { opportunities: [] });
+  assert.deepEqual(await dispatchTool(backend, 'backtest_autogap', '{"asset":"WBTC","take_profit_edge_bps":0}'), { deltaTotalUsdt: 1 });
 
   assert.deepEqual(calls, [
     ['getMarket', undefined],
@@ -59,6 +73,10 @@ test('dispatch normalizes nullable arguments and preserves valid zero and false 
     ['getReport', 'plan-DCA:128'],
     ['proposeAutoGapChange', { asset: 'WETH', enabled: false, entry_edge_bps: 0 }],
     ['proposeLimitChange', { asset: 'WETH', max_buy_usdt: 0, max_swaps_per_day: 0 }],
+    ['proposeAutoGapChange', { asset: 'WBTC', cooldown_minutes: 30, stop_loss_bps: 200 }],
+    ['getAiReview', undefined],
+    ['getOpportunities', undefined],
+    ['backtestAutoGap', { asset: 'WBTC', take_profit_edge_bps: 0 }],
   ]);
 });
 
@@ -77,8 +95,19 @@ test('invalid tool names and malformed arguments never reach the backend', async
     ['propose_autogap_change', '{"asset":"WETH","take_profit_edge_bps":0.5}'],
     ['propose_autogap_change', '{"asset":"WETH","clip_usdt":101}'],
     ['propose_autogap_change', '{"asset":"WETH","clip_usdt":60,"max_inventory_usdt":40}'],
+    ['propose_autogap_change', '{"asset":"WETH","cooldown_minutes":0}'],
+    ['propose_autogap_change', '{"asset":"WETH","stop_loss_bps":10}'],
+    ['propose_autogap_change', '{"asset":"WETH","stop_loss_bps":150.5}'],
+    ['get_opportunities', '{"scan":true}'],
+    ['backtest_autogap', '{"asset":"WETH"}'],
+    ['backtest_autogap', '{"asset":"WETH","enabled":false}'],
+    ['backtest_autogap', '{"asset":"WETH","clip_usdt":60,"max_inventory_usdt":40}'],
     ['propose_limit_change', '{"max_buy_usdt":1}'],
     ['propose_limit_change', '{"max_swaps_per_day":1.5}'],
+    ['draft_rebalance', '{"target_usdt_pct":60,"target_weth_pct":30}'],
+    ['draft_order', '{"kind":"take_profit","asset":"WETH","side":"buy","amount_usdt":50,"trigger_price":2000}'],
+    ['draft_order', '{"kind":"trailing_stop","asset":"WETH","side":"sell","amount_usdt":50}'],
+    ['draft_order', '{"kind":"buy_dip","asset":"WETH","side":"buy","amount_usdt":50,"trigger_price":1500,"trailing_pct":5}'],
   ];
   for (const [name, argumentsJson] of invalid) {
     await assert.rejects(dispatchTool(backend, name, argumentsJson), ToolInputError);

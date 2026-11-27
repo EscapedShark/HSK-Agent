@@ -18,3 +18,13 @@ export const AUTO_GAP_DEFAULTS: AutoGapConfig = {
 };
 
 export const URGENT_EXIT_EDGE_BPS = -100;
+
+/** Ranges the dashboard, the chat proposals and the AI review accept for user-adjustable settings. */
+export const AUTO_GAP_LIMITS = {
+  entryEdgeBps: [0, 1000],
+  takeProfitEdgeBps: [0, 1000],
+  clipUsdt: [AUTO_GAP_DEFAULTS.minClipUsdt, AUTO_GAP_DEFAULTS.budgetUsdt],
+  maxInventoryUsdt: [AUTO_GAP_DEFAULTS.minClipUsdt, AUTO_GAP_DEFAULTS.budgetUsdt],
+  cooldownMinutes: [1, 1440],
+  stopLossBps: [50, 1000],
+} as const;

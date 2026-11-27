@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import test from "node:test";
 import { chatInTerminal } from "../../src/agent/cli.ts";
-import { createAgent } from "../../src/agent/index.ts";
+import { createAgent, roundForModel, tidyNumbers } from "../../src/agent/index.ts";
 import type { AgentBackend } from "../../src/agent/index.ts";
 import { createOpenAIClient } from "../../src/agent/openai.ts";
 import type { AssistantMessage, ChatMessage } from "../../src/agent/openai.ts";
-import { DRAFT_REMINDER, DRAFT_REMINDER_EN, writesChinese } from "../../src/agent/prompt.ts";
+import { DRAFT_REMINDER, DRAFT_REMINDER_EN, DRAFT_REMINDER_KO, detectLanguage, writesChinese } from "../../src/agent/prompt.ts";
 
 const API_KEY = "test-only-key-for-hsk-agent";
 const BASE_URL = "https://fake.local/v1";
@@ -25,7 +25,10 @@ function fakeBackend(overrides: Partial<AgentBackend> = {}): AgentBackend {
   return {
     getMarket: unexpected, estimateWait: unexpected, draftOrder: unexpected, listOrders: unexpected,
     cancelOrder: unexpected, getReport: unexpected, getScoreboard: unexpected, getAutoGap: unexpected,
-    proposeAutoGapChange: unexpected, proposeLimitChange: unexpected, safetyCheck: unexpected, ...overrides,
+    backtestAutoGap: unexpected, getOpportunities: unexpected,
+    proposeAutoGapChange: unexpected, proposeLimitChange: unexpected, getAiReview: unexpected, safetyCheck: unexpected,
+    draftRebalance: unexpected,
+    ...overrides,
   };
 }
 
@@ -54,7 +57,9 @@ function call(id: string, name: string, args: object | string, content: string |
 }
 
 function lastToolResult(request: Request) {
-  const message = request.messages.at(-1);
+  // The per-turn language hint is always the final message, right after the newest tool result.
+  assert.equal(request.messages.at(-1)?.role, "system");
+  const message = request.messages.at(-2);
   assert.equal(message?.role, "tool");
   return { id: message.tool_call_id, data: JSON.parse(message.content) };
 }
@@ -126,7 +131,9 @@ test("English messages get the English draft reminder and secret notice", async 
   });
   const agent = createAgent({ backend, fetch: api.fetch });
   const drafted = await agent.chat("en", "Buy 50 USDT of ETH within a day");
-  assert.match(api.requests[0].messages.at(-2)?.content ?? "", /^The user wrote this message in English/);
+  assert.match(api.requests[0].messages.at(-1)?.content ?? "", /^The user wrote this message in English/);
+  assert.match(api.requests[1].messages.at(-1)?.content ?? "", /^The user wrote this message in English/);
+  assert.equal(drafted.language, "en");
   assert.ok(drafted.reply.includes(DRAFT_REMINDER_EN));
   assert.ok(!drafted.reply.includes(DRAFT_REMINDER));
 
@@ -136,6 +143,46 @@ test("English messages get the English draft reminder and secret notice", async 
   assert.match(warned.reply, /^This looks like a secret credential\./);
   assert.ok(!warned.reply.includes("abandon"));
   assert.ok(writesChinese("起草买单") && !writesChinese("buy ETH [敏感信息已隐藏]"));
+});
+
+test("Korean messages get Korean hints, reminders and errors; numberless messages follow the dashboard language", async () => {
+  const draft = { id: "draft-ko", summary: "draft", status: "draft", amountUsdt: 50.123456789 };
+  const backend = fakeBackend({ draftOrder: async () => draft });
+  const api = model((_request, index) => {
+    if (index === 0) return call("call_draft", "draft_order", { kind: "smart", asset: "WETH", side: "buy", amount_usdt: 50 });
+    return reply("WETH 50 USDT 매수 초안을 만들었습니다.");
+  });
+  const agent = createAgent({ backend, fetch: api.fetch });
+  const drafted = await agent.chat("ko", "하루 안에 ETH 50 USDT 매수해 줘");
+  assert.equal(drafted.language, "ko");
+  assert.match(api.requests[1].messages.at(-1)?.content ?? "", /한국어로만 답하세요/);
+  assert.ok(drafted.reply.includes(DRAFT_REMINDER_KO));
+  // The model sees numbers rounded by unit; the dashboard card keeps the exact draft.
+  assert.equal(lastToolResult(api.requests[1]).data.amountUsdt, 50.12);
+  assert.deepEqual(tidyNumbers({ pnlUsdt: 1.6445, edgeBps: -245.634, heldHours: 3.0453, sharePositive: 0.62551, price: 60753.7234 }),
+    { pnlUsdt: 1.64, edgeBps: -245.6, heldHours: 3, sharePositive: 0.626, price: 60753.7 });
+  assert.deepEqual(drafted.artifacts, [{ kind: "order_draft", data: draft }]);
+
+  const failing = createAgent({ backend: fakeBackend(), fetch: async () => Response.json({}, { status: 429 }) });
+  assert.match((await failing.chat("ko-error", "안녕하세요")).reply, /사용 한도/);
+  const numbers = model(() => reply("ok"));
+  await createAgent({ backend: fakeBackend(), fetch: numbers.fetch }).chat("ko-number", "50", { language: "ko" });
+  assert.match(numbers.requests[0].messages.at(-1)?.content ?? "", /한국어/);
+  assert.equal(detectLanguage("buy ETH [敏感信息已隐藏]"), "en");
+  assert.equal(detectLanguage("ETH 사줘"), "ko");
+  assert.equal(detectLanguage("买 ETH"), "zh");
+  assert.equal(detectLanguage("100", "zh"), "zh");
+  assert.deepEqual(roundForModel({ a: 1.6445396999490498, b: 1795745261936, c: [0.000123456789], d: "1.23456789" }),
+    { a: 1.64454, b: 1795745261936, c: [0.000123457], d: "1.23456789" });
+});
+
+test("limit proposals come back as owner-signature artifacts", async () => {
+  const proposal = { applied: false, requiresOwnerSignature: true, functions: ["setDailyLimits"], changes: { maxSwapsPerDay: 5 } };
+  const backend = fakeBackend({ proposeLimitChange: async () => proposal });
+  const api = model((_request, index) => index === 0
+    ? call("call_limit", "propose_limit_change", { max_swaps_per_day: 5 }) : reply("Proposed 5 swaps a day."));
+  const result = await createAgent({ backend, fetch: api.fetch }).chat("limits", "Limit trading to 5 swaps a day");
+  assert.deepEqual(result.artifacts, [{ kind: "limit_proposal", data: proposal }]);
 });
 
 test("unknown tools, malformed JSON and overflowing optional numbers reach no backend method", async () => {
@@ -167,8 +214,8 @@ test("session memory keeps whole turns, isolates sessions and serializes message
   const conversation = (index: number) => api.requests[index].messages.slice(1).filter(message => message.role !== "system")
     .map(message => message.content);
   assert.deepEqual(conversation(1), ["消息 0", "回复 0", "消息 1"]);
-  // The per-turn language hint sits just before the current user message and is not kept in memory.
-  assert.deepEqual(api.requests[1].messages.slice(-2).map(message => message.role), ["system", "user"]);
+  // The per-turn language hint follows the current user message and is not kept in memory.
+  assert.deepEqual(api.requests[1].messages.slice(-2).map(message => message.role), ["user", "system"]);
   assert.equal(api.requests[1].messages.filter(message => message.role === "system").length, 2);
   for (let index = 2; index < 21; index++) await send(index);
   await agent.chat("other", "另一会话");
