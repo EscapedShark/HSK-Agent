@@ -86,6 +86,27 @@ test('partial chat setting changes preserve a user disable and reject empty or u
   await json(await post(route, { budgetUsdt: 99 }), 400);
 });
 
+test('backtests of an asset that is off replay both settings as if on unless enabled is given', async t => {
+  const { post } = await fixture(t);
+  const route = '/api/autogap/WETH/backtest';
+  // WETH starts off. A settings question compares both settings switched on.
+  const assumed = await json(await post(route, { cooldownMs: 1_800_000 }));
+  assert.equal(assumed.assumedEnabled, true);
+  assert.ok(assumed.current.buys > 0 && assumed.proposed.buys > 0);
+  // Switching on is compared with staying off.
+  const switchOn = await json(await post(route, { enabled: true, cooldownMs: 1_800_000 }));
+  assert.equal(switchOn.assumedEnabled, undefined);
+  assert.equal(switchOn.current.buys, 0);
+  assert.ok(switchOn.proposed.buys > 0);
+  assert.equal(switchOn.proposed.totalPnlUsdt, assumed.proposed.totalPnlUsdt);
+  // With WETH on, an explicit switch-off replays as off.
+  await json(await post('/api/autogap/WETH', { enabled: true }));
+  const switchOff = await json(await post(route, { enabled: false }));
+  assert.equal(switchOff.assumedEnabled, undefined);
+  assert.ok(switchOff.current.buys > 0);
+  assert.equal(switchOff.proposed.buys, 0);
+});
+
 test('drafts use monitor wait estimates, confirm explicitly and record arrival benchmarks', async t => {
   const { logDir, origin, get, post, now, advance } = await fixture(t);
   const history = [record(now() - HOUR), record(now())];

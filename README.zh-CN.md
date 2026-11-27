@@ -174,7 +174,7 @@ node src/autogap/replay.ts --asset all --data-dir ../research/data/extended --us
 ### 测试
 
 - 合约包含 34 项单元及模糊测试，另有 8 项针对 HSKSwap 池子与 QuoterV2 的主网分叉测试。
-- 引擎包含 321 项离线测试，覆盖决策、对话与复盘、自动调整范围、智能调仓、机会雷达和 MCP。
+- 引擎包含 322 项离线测试，覆盖决策、对话与复盘、自动调整范围、智能调仓、机会雷达和 MCP。
 
 ## 架构与安全
 

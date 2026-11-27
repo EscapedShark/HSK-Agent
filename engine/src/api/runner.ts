@@ -190,10 +190,16 @@ export function commitAutoGapSettings(runner: RunnerApi, asset: Asset, body: Jso
   return runner.store.commit({ ...current, autoGap: { ...current.autoGap, [asset]: { ...entry, config } } });
 }
 
-/** Replays the current and the changed settings over the 15-day research samples. Saves nothing. */
-export function backtestAutoGapSettings(runner: RunnerApi, asset: Asset, body: JsonBody) {
+/**
+ * Replays the current and the changed settings over the research samples. Saves nothing. A disabled config opens no
+ * positions, so a settings question about an asset that is off (no explicit `enabled`) replays both sides as if on.
+ */
+export async function backtestAutoGapSettings(runner: RunnerApi, asset: Asset, body: JsonBody) {
   const current = runner.store.state.autoGap[asset].config;
-  return compareAutoGap(asset, current, mergeAutoGapSettings(current, body));
+  const proposed = mergeAutoGapSettings(current, body);
+  if (current.enabled || body.enabled !== undefined) return compareAutoGap(asset, current, proposed);
+  const result = await compareAutoGap(asset, { ...current, enabled: true }, { ...proposed, enabled: true });
+  return { ...result, assumedEnabled: true as const };
 }
 
 export function riskOverview(runner: RunnerApi) {

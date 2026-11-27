@@ -235,7 +235,7 @@ const tools = [
 
   defineTool<BacktestAutoGapArgs>('backtest_autogap',
     '在相同历史区间比较当前与拟议的自动价差参数，返回扣除 gas 前的总盈亏和卖出次数，不更改设置。'
-    + '关闭的策略在回放中不开新仓。要测试已关闭资产的参数，可传 enabled: true。',
+    + '资产关闭且未传 enabled 时，两边都按开启状态回放，结果带 assumedEnabled: true；明确传 enabled: false 时按关闭回放，不开新仓。',
     backtestFields, (backend, args) => {
       validateAutoGapArgs(args);
       return backend.backtestAutoGap(args);

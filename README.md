@@ -174,7 +174,7 @@ Public deployment and transaction evidence is pending. The Contracts table below
 ### Tests
 
 - The contract suite includes 34 unit and fuzz tests plus 8 mainnet-fork tests against HSKSwap pools and QuoterV2.
-- The engine suite includes 321 offline tests covering decisions, chat and review, autopilot bounds, rebalancing, radar and MCP.
+- The engine suite includes 322 offline tests covering decisions, chat and review, autopilot bounds, rebalancing, radar and MCP.
 
 ## Architecture and safety
 
