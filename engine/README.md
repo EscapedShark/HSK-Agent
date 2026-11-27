@@ -116,9 +116,18 @@ Open [http://127.0.0.1:8787/](http://127.0.0.1:8787/). `npm.cmd run serve` start
 | `GET /api/network` | HSK mainnet and testnet parameters plus the mainnet token list for MetaMask. |
 | `GET /api/contract` | The deployed executor's state read from chain (owner, operator, pause, limits, pools), or `{ address: null }` before `EXECUTOR_ADDRESS` is set. |
 | `GET /api/orders`, `POST /api/orders/draft`, order confirm/cancel, auto-gap, risk and scoreboard routes | Served by the runner (next section). The standalone server answers 503 `runner not running`. |
-| `POST /api/agent/chat` | The AI chat. Needs `OPENAI_API_KEY` in the repo-root `.env`; the key is read on every request, so a new key works without a restart. Replies follow the language of the user's message. |
+| `GET /api/orders/drafts` | Unexpired pending drafts, newest first, including size, trigger, wait estimate and source when supplied. The Orders panel can confirm or discard each ID, including MCP and chat drafts. |
+| `POST /api/orders/rebalance/draft` | Creates one pending smart-order draft per rebalance leg. Each leg needs human confirmation. |
+| `POST /api/autogap/<asset>/backtest` | Replays current and proposed settings over the same history. Returns both total P&Ls before gas, sell counts, the delta and period. |
+| `GET /api/radar` | Latest scan, scan status and opportunities ranked by edge. Main-pool edges are executable subject to strategy and risk checks. Cross-DEX routes and new pools are watch-only. |
+| `POST /api/radar/scan` | Requests a local rescan and returns the refreshed radar overview. Concurrent requests share a scan. The continuous shadow and mainnet-live runners scan every ten minutes. The radar routes return 503 when the mainnet radar is unavailable. |
+| `POST /api/agent/chat` | The AI chat. Needs `OPENAI_API_KEY` in the repo-root `.env`; the key is read on every request, so a new key works without a restart. Replies follow the language of the user's message (English, Chinese or Korean); a message without letters follows the optional `language` field. Artifacts include `order_draft`, `rebalance_plan`, `autogap_proposal` and `limit_proposal`. |
+| `GET /api/agent/reviews/latest`, `GET /api/agent/reviews` | The AI review: status (schedule, last failure, autopilot and its bounds) and the latest review, or the last 20. Each review has a risk level, a headline, observations and proposals in `en`, `zh` and `ko`, the model and the SHA-256 of its input. Runner only; otherwise 503. |
+| `POST /api/agent/reviews/run` | Runs a review now. |
+| `POST /api/agent/reviews/<id>/proposals/<n>/apply` or `/dismiss` | Applies a pending proposal through the same validation as `POST /api/autogap/<asset>`, or dismisses it. 409 if it is no longer pending. |
+| `POST /api/agent/autopilot` `{ "enabled": true }` | Opts into bounded auto-gap changes. A replay delta below −0.50 USDT blocks automatic application. An unavailable replay is recorded and the existing bounds still apply. Autopilot can disable an asset and starts off by default. Settings are saved in `data/state/autopilot.json`. |
 
-The JSON API reads local files. The wallet panel uses MetaMask for the account, network selection, token display, and balance reads. It shows HSK on either HSK network and USDT on mainnet. The header button switches the dashboard between English and Chinese and remembers the choice.
+The JSON API reads local files. The wallet panel uses MetaMask for the account, network selection, token display, and balance reads. It shows HSK on either HSK network and USDT on mainnet. The header buttons switch the dashboard between English, Chinese and Korean and remember the choice.
 
 The owner panel signs owner transactions in MetaMask after a review dialog: pause and resume, daily limits, pool caps, **deposit** (an ERC-20 transfer from the owner's wallet to the executor) and withdraw (only to the owner). The whole panel was exercised on a mainnet fork on 2026-11-26.
 

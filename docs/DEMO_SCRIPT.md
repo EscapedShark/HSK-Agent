@@ -1,62 +1,64 @@
-# 演示视频脚本（定稿草案）
+# Nunchi 演示视频脚本（4 分钟）
 
-**目标**：3 分 30 秒左右的英文视频。评委来自各国，网页用右上角的 **EN** 切成英文。旁白约 470 词，按每分钟 140 词的语速正好。
-
-**演示文稿**（10 页，英文）：https://claude.ai/artifact/L9447yLTsaF6MiF8f5YKwD
-- 方括号里的占位要在上线后填好：团队名、GitHub、视频、合约地址、交易链接。
-- 打开链接后，右上角可以导出 PDF 或 PowerPoint。
+画面用英文，操作说明用中文。先给观众看同一资产的两个价格，再用 WETH 买单解释等待如何改善成交边际。旁白约 500 词，每分钟约 125 词。
 
 ## 录制前准备
 
-- [ ] 主网合约已部署并验证，记分牌上至少有 1–3 笔主网成交（带 Blockscout 链接）。
-- [ ] 引擎在跑：实盘一个窗口、影子模式一个窗口（见 `docs/LAUNCH_CHECKLIST.md` 第 11 步）。
-- [ ] 网页切到英文（右上角 EN）。浏览器只开需要的标签页，隐藏书签栏，打开 Windows 的"专注助手"，避免弹出通知。
-- [ ] MetaMask 切到所有者账户和 HSKChain 网络。**录屏时不要打开任何显示助记词或私钥的页面。**
-- [ ] 录屏工具：Windows 自带的 Xbox Game Bar（`Win + Alt + R` 开始/停止录制当前窗口），或者 OBS。分辨率 1920×1080。
-- [ ] 旁白可以边录边说，也可以先录画面、再用手机或 Audacity 单独录音后合成。
+- 用英文影子模式面板录行情和下单。保留 **Shadow mode (live data, simulated fills)** 标识。提前完成一次雷达扫描和一次 AI 复盘，分别录下聊天回复，剪掉等待生成的时间。
+- 打开 [README 的历史回放表](../README.md#evidence)，备好 2026-11-27 的雷达读数和主网分叉的演练记录。给回放、主网只读、主网分叉分别加英文字幕。已有真实主网交易时才使用其 Blockscout 页面。
+- 可用 [英文演示文稿](https://claude.ai/artifact/L9447yLTsaF6MiF8f5YKwD) 作封面和尾页。用 OBS 或 Windows 录屏，分辨率 1920×1080，关闭通知，保持钱包密钥和 API 密钥在画面外。
 
 ## 分镜与旁白
 
-把旁白里的实时数字换成录制当天屏幕上的数字。
+### 1. 交易所先动，池子后动（0:00–0:24）
 
-### 1. 开场（0:00–0:20）· 画面：实时行情卡片
+先给 WBTC 行情卡片上的 **Pool price** 和 **Exchange reference** 同一个特写，再拉到 24 小时价差图。叠上研究日期与取样频率，区分屏幕行情和历史统计。
 
-> This is Nunchi, an AI trading agent on HSK Chain. Nunchi is Korean for knowing the right moment to act, and on HSK Chain that moment can be measured: HSKSwap’s main pools lag the big exchanges. Right now the WBTC pool is about **[2.6]** percent cheaper than Binance, and over fifteen days it was more than one percent off sixty-two percent of the time.
+> These are two prices for the same asset. Exchanges can move for hours before the HSKSwap pool catches up. In our fifteen-day study, the WBTC pool was more than one percent away from Binance in 62 percent of ten-minute samples. Nunchi uses that lag to time a trade.
 
-### 2. 问题与思路（0:20–0:45）· 画面：24 小时偏离曲线，然后架构图 `docs/architecture.svg`
+### 2. 等待改善了多少成交边际（0:24–0:50）
 
-> Most people swap at whatever price the pool shows. Our agent turns that lag into better execution. It waits for the moments when the pool is on your side of the exchange price, and after a crash it sells into the pool before the pool catches up. An off-chain engine decides, an on-chain contract enforces hard limits, and the AI only proposes.
+切至 README 的 WETH 买单行。字幕用 **15-day intensive study (2026-11-11 → 2026-11-26, 10-minute samples) · Replay, before gas**。依次圈出立即买入的 −0.68%、智能执行的 +0.31%。最后切到扩展回放的改善幅度列，字幕标出 **Six to seven months · +0.22 to +0.37 percentage points per filled order**。
 
-### 3. 对话下单（0:45–1:40）· 画面：Chat 面板
+> In our fifteen-day replay, swapping a hundred dollars immediately bought 0.68 percent less WETH than the exchange benchmark on average. Waiting bought 0.31 percent more. Over six to seven months, timing beat immediate swaps on average for every asset, on both buys and sells.
 
-在对话框输入：`Buy 50 USDT of ETH within 24 hours, paying at most 0.3% over the exchange.` 等回复和订单卡片出来，点 **Confirm**，然后切到 Orders 面板看进度和"最近决策"。
+### 3. 让移动止损盯住交易所（0:50–1:24）
 
-> I just tell the agent what I want. It drafts the order and, from real market data, estimates how likely it is to fill and how long that usually takes. Nothing happens until I click Confirm: the AI has no tool to confirm, sign or send anything. Now the engine checks the pool and the exchange every few seconds, and records why it waits or trades.
+在影子模式 **Chat** 输入 `Draft a 5% trailing stop to sell 50 USDT worth of WETH.` 核对草稿，点 **Confirm**，切到 **Orders**，指向最高交易所参考价对应的跟随触发价和最近决策。保留当时实际的等待或执行状态。
 
-### 4. 成交记分牌（1:40–2:10）· 画面：Fill scoreboard，点开一笔主网成交的 Blockscout 链接
+> One agent does this in two layers. Every ten seconds the execution layer checks three pools and four exchanges per asset, alongside the latest APRO reading. The AI layer turns my request into this trailing stop. Once I confirm, the trigger tracks five percent below the highest exchange price seen. If the exchange falls through it, the engine tries to sell into the lagging pool. It checks the quote and risk limits on its own.
 
-> Every fill lands on a scoreboard, with its price compared with the exchange and with the APRO oracle at that moment. Live fills link straight to the HSK Chain explorer, so anyone can check them.
+### 4. 在聊天里智能调仓（1:24–1:51）
 
-### 5. 回放结果（2:10–2:40）· 画面：演示文稿第 6 页（回放表）
+输入 `In shadow mode I hold 100 USDT and 0.5 WETH. Draft a rebalance to 50% USDT and 50% WBTC over 24 hours.` 在 **Rebalance plan** 依次指向持仓来源、卖出 WETH、买入 WBTC。转到 **Pending drafts** 展示两笔草稿。
 
-> To know whether this beats swapping right away, we replayed fifteen days through exactly the code that runs live. The agent did better on every asset and in both directions, by roughly half a percent to one percent per order. And after sharp drops, selling into the lagging pool beat waiting by more than one percent.
+> Here I want half in cash and half in wrapped Bitcoin. In shadow mode I supply my holdings. In live mode Nunchi reads the contract balances. It lists the WETH sale first, then the WBTC buy. Once confirmed, each leg is a smart order that can fill in clips as its price threshold relaxes toward the deadline.
 
-### 6. 安全与所有者控制（2:40–3:10）· 画面：Owner panel
+### 5. 机会雷达检查其他交易场所（1:51–2:20）
 
-依次：点 **Connect MetaMask** → **Pause trading** → 核对对话框 → MetaMask 确认 → 状态变成 Paused → 订单的决策显示 `CONTRACT_PAUSED` → **Resume trading**。最后切到 Blockscout 上已验证的合约页面。
+展示 **Opportunity radar** 的 **Executable** 行，指一下主池边际的计价说明。切到标有 **2026-11-27 · Mainnet live, read-only** 的扫描结果，展开按深度排列的池子，再指向四个场所及扣除 Gas 后的最佳往返路径。若录制当天读数已变，历史数字配当日记录画面。
 
-> Safety is layered. The contract is not upgradeable. It only trades whitelisted pools, within per-trade and daily caps, with a minimum output and a TWAP price guard. As the owner I can pause, change limits or withdraw from MetaMask, and funds can only go back to the owner. Even a leaked bot key cannot take them.
+> Could another venue do better? The radar ranks executable main-pool quotes and checks WHSK on four venues. On November 27 it found eighteen HSKSwap pools, only three with substantial depth. At the tested sizes from one to twenty USDT, no cross-DEX round trip covered fees and gas. These routes are watch-only. The contract trades one approved HSKSwap pool per call.
 
-### 7. 自动价差（3:10–3:30）· 画面：Auto-gap 面板
+### 6. 先看回测，再决定是否改参数（2:20–2:48）
 
-> Optionally, auto-gap mode trades its own small budget: it buys when the pool is cheap and sells when it is rich. We split its profit into gap capture and price drift, so you can see what is skill and what is market.
+在 **Chat** 输入 `Backtest a 30-minute WBTC auto-gap cooldown against my current settings and propose that change.` 先确认当前值与拟议值不同。放大建议卡，依次指向两组盈亏、卖出次数和 **Apply**。读数按实际回测展示，不为镜头预设改善。
 
-### 8. 收尾（3:30–3:45）· 画面：演示文稿最后一页
+> Should the agent wait longer between WBTC trades? Before I apply this change, it replays both cooldown settings through the same auto-gap decision code. Here are the two profit and loss totals before gas, and the sell count under each setting. I can see whether waiting longer helped in this history before changing how the agent trades.
 
-> Next, we want to open this execution layer to other agents through an API and an MCP server. Better fills, verifiable on-chain. Thank you.
+### 7. 复盘与有界自动调参（2:48–3:20）
+
+切到 **AI review**：风险等级、观察，再到本次建议或 **No change suggested**。展示输入哈希；切换中文、한국어，再切回英文。指向默认关闭的 **Autopilot within limits**。
+
+> Every hour the AI reviews positions, decisions and market conditions. Sharp moves, large gaps, new fills or a position held for a day can also trigger a review. Here is the same assessment in English, Chinese and Korean. Each review logs a hash of its input. Optional autopilot stays within fixed ranges. A replay loss of more than half a USDT relative to the current settings blocks a change.
+
+### 8. 到哪里核对成交与权限（3:20–4:00）
+
+在 **Auto-gap** 卡片指向等待原因、按池价立即卖出的估值，然后切至 **Fill scoreboard**，指向 **Simulated**、相对交易所边际和 APRO 列。切到有 **Mainnet fork** 字幕的 20 USDT 买入演练记录，看回执与记分牌的核对结果。结尾停在 **Owner panel** 的限额和暂停操作。
+
+> Auto-gap has its own budget. Its card tells me why it is waiting and the estimated profit or loss if it sold into the pool now. The scoreboard compares each fill with the exchange and APRO. These shadow fills are simulated. On a mainnet fork we checked a twenty-USDT WETH buy against its receipt. Live fills link to Blockscout. The AI cannot confirm, sign or send. The engine simulates before sending. The contract enforces caps, minimum output and a TWAP guard. The owner signs limit changes in MetaMask.
 
 ## 上传
 
-- YouTube，可见性选"公开"或"不公开列出"。标题：`Nunchi: an AI agent that trades HSKSwap's lag — HSK Chain Horizon Hackathon Seoul (Track 1)`。
-- 字幕：YouTube 会自动生成英文字幕，检查一遍即可。需要中文字幕时，把上面的旁白翻译后上传。
-- 把链接填进 DoraHacks 的 Build（见 `docs/SUBMISSION.md`）、README 和演示文稿第 1 页、第 10 页。
+- 上传 YouTube，可见性选“公开”或“不公开列出”。标题可用 `Nunchi trades the lag on HSKSwap | HSK Chain Horizon Hackathon Seoul, Track 1`。
+- 校对英文字幕的资产名、正负号和小数。将视频链接填入 [DoraHacks 提交文案](SUBMISSION.md)、README 和演示文稿。
