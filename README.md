@@ -60,7 +60,7 @@ Each result is labeled by source: **replay** (historical data through the same d
 |---|---|---|---|
 | WETH + WBTC + WHSK | +$17.64 | +$27.80 | −$10.16 |
 
-**Mainnet live, read-only (shadow mode).** Real mainnet prices, simulated fills. First fills: three simulated WBTC buys at +2.33% to +2.44% versus the exchange price. Auto-gap mode on WETH and WBTC, as of 2026-11-26: +1.71 USDT realized, of which +1.91 from capturing gaps and −0.20 from price moves while holding. Running continuously; numbers will be updated.
+**Mainnet live, read-only (shadow mode).** Real mainnet prices, simulated fills. First fills: three simulated WBTC buys at +2.33% to +2.44% versus the exchange price. Auto-gap mode (on for WETH and WBTC) bought 80 USDT of WBTC on 2026-11-26 and is still holding it. Marked to the exchange price, the position is up +1.75 USDT: +1.91 from buying below the exchange, −0.16 from price moves since. Nothing has been sold yet, so realized P&L is zero. Running continuously; numbers will be updated.
 
 **Mainnet live.** To be added after deployment: contract address and transaction links.
 

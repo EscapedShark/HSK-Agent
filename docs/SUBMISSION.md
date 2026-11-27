@@ -55,7 +55,7 @@ An AI trading agent whose edge is execution quality:
 - **Mainnet, read-only (shadow mode)**: live prices, simulated fills. First WBTC fills at +2.33% to +2.44% vs the exchange.
 - **Mainnet fork**: full rehearsal of deploy → fund → live-mode trade; receipt, gas, event and decision hash match the scoreboard. The owner panel (pause, resume, deposit, withdraw) was exercised end to end.
 - **Mainnet live**: contract `[0x…]` (verified), first trades `[tx links]`.
-- Tests: 34 unit/fuzz + 8 mainnet-fork contract tests; 198 engine tests.
+- Tests: 34 unit/fuzz + 8 mainnet-fork contract tests; 203 engine tests.
 
 ## Safety
 The AI proposes, the engine validates and simulates every trade, and a non-upgradeable `AgentExecutor` contract enforces whitelisted pools, per-trade and daily caps, a minimum output and a TWAP guard. The owner pauses, changes limits and withdraws in MetaMask; a leaked bot key cannot withdraw.

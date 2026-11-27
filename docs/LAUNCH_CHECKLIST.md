@@ -27,11 +27,15 @@
 
 3. 导入代币：切到 HSKChain，点"导入代币"，填 USDT 合约 `0xF1B50eD67A9e2CC94Ad3c477779E2d4cBfFf9029`（6 位小数）。需要的话再导入 WETH `0xefd4bC9afD210517803f293ABABd701CaeeCdfd0` 和 WBTC `0x6119CA49a79f5825C8B345F8d7aC36B272565b14`。
 4. 复制这个账户的地址，填进 `E:\HSK\.env` 的 `OWNER_ADDRESS=`，并发给出资队友。
+5. 网页的所有者面板只能连接**这台电脑**浏览器里的 MetaMask。如果所有者账户建在手机上：
+   - 在电脑 MetaMask 里：账户列表 → 添加钱包 → 导入钱包，输入你自己的助记词。导入后，电脑和手机上是同一个地址，原来的钱包也还在。
+   - 换币、给机器人转 Gas、往合约存 USDT，在手机上也能做。
+   - 第 12 步的暂停、恢复、提取演练，以及演示视频，要在电脑上做。
 
 ### 0.2 资金到账（队友 → 你）
 
 - [ ] 队友转来约 1,400 HSK，或者 25 HSK 和 100 USDT。在 `https://hsk.blockscout.com` 搜你的地址确认。
-- [ ] 如果收到的全是 HSK：在 `https://app.hskswap.com` 用 MetaMask 把约 1,270 HSK 换成约 100 USDT，留下约 25 HSK。
+- [ ] 如果收到的全是 HSK：在 `https://app.hskswap.com` 用 MetaMask 把约 1,270 HSK 换成约 100 USDT。剩下的约 130 HSK 留着付手续费，其中 20 个转给机器人，所有者至少留 5 个。
   - 这个网址取自比赛官方页面。
   - 换之前核对：换出的 USDT 合约是 `0xF1B5…9029`。
 
