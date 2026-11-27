@@ -34,10 +34,9 @@
 
 ### 0.2 资金到账（朋友 → 你）
 
-- [ ] 按 [FUNDING_GATE.md](FUNDING_GATE.md)：朋友在 Gate 买约 1,300 HSK（约 100 美元），提现网络选 HashKey Chain，直接提到你的地址，先提 20 个试一下。在 `https://hsk.blockscout.com` 搜你的地址确认。
-- [ ] 在 `https://app.hskswap.com` 用 MetaMask 把大部分 HSK 换成 USDT。留约 130 HSK 付手续费，其中 20 个转给机器人，所有者至少留 5 个。
-  - 这个网址取自比赛官方页面。
-  - 换之前核对：换出的 USDT 合约是 `0xF1B5…9029`。
+- [ ] 按 [FUNDING_JAPAN.md](FUNDING_JAPAN.md)：朋友在日本国内交易所买约 120 美元的 ETH，经自己的 MetaMask 发到你的地址（以太坊主网）。你在以太坊上换出约 100 USDT、买约 60 HSK，再用官方桥 `https://bridge.hashkeychain.net` 转到 HSK Chain。在 `https://hsk.blockscout.com` 搜你的地址确认。
+- [ ] 核对 HSK Chain 上的余额：约 100 USDT（合约 `0xF1B5…9029`）和约 60 HSK。HSK 不够，就在 `https://app.hskswap.com` 用少量 USDT 换。20 HSK 转给机器人，所有者至少留 5 个。
+  - `app.hskswap.com` 这个网址取自比赛官方页面。
 
 ### 0.3 机器人钱包（你）
 

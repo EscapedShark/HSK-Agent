@@ -22,7 +22,7 @@ Nunchi is one AI trading agent on HSK Chain with two layers.
 | Lag-aware stop-loss | A drop through the stop price on the exchange starts an urgent sell window. The engine can sell into a pool that still quotes the earlier, higher price, subject to the order’s maximum discount and the usual risk checks. |
 | Take-profit | When the exchange rises to the target, a smart sell order starts its execution window and waits for the lagging pool to offer an acceptable price. |
 | Buy-the-dip | When the exchange falls to the target, a smart buy order starts its execution window and waits for the pool price to follow. |
-| Trailing stop | The stop follows the highest exchange reference observed since the order started. A drop by the chosen distance triggers an urgent sale into the pool. |
+| Trailing stop | The stop follows the highest exchange reference observed since you confirmed the order. A drop by the chosen distance triggers an urgent sale into the pool. |
 | Smart DCA | Each scheduled instalment opens a smart buy order with its own execution window. The default is one buy per day with 20 hours to find a qualifying quote. |
 | Smart rebalancing | Give the agent target portfolio weights. It values the holdings at exchange prices and drafts smart orders, listing sells first. Live mode can read the contract balances. In shadow mode you supply the holdings. Each confirmed leg waits for its own qualifying pool quote. |
 | Auto-gap mode | With a separate small budget, the agent buys at a discount and sells its own inventory at a premium, with stop-loss and timed exit rules. It yields to active user orders in the same asset. Each card shows the condition it is waiting for and, for an open position, estimated P&L if sold back to the pool now. |
@@ -34,7 +34,7 @@ Nunchi is one AI trading agent on HSK Chain with two layers.
 - **Chat and order drafts.** OpenAI tool calling lets you ask in English, Chinese or Korean about positions, P&L, why the engine is waiting and how often a target edge has appeared in history. The wait estimate includes a probability and a median wait. Chat drafts all user order types, including each leg of a rebalance.
 - **Settings and what-if backtests.** Ask to change position size, trade frequency, risk appetite or target assets. Before showing a numeric auto-gap proposal, the agent requests a replay of both settings on the same history through the live decision code. When results are available, the card compares current and proposed P&L before gas and sell counts. You can ask for the comparison alone or apply the proposal with one click. Asset on/off switches skip replay. On-chain limit proposals go to the owner panel for a MetaMask signature.
 - **AI review.** Every hour, and after a sharp exchange move, a large gap, a new fill or a position held for 24 hours, the AI reviews a snapshot of markets, opportunities, positions and the engine’s decisions. Each review gives a risk level, observations and up to three suggestions in all three languages. Numeric suggestions carry the same backtest or show that it was unavailable. The log records a SHA-256 hash of the input.
-- **Autopilot within limits.** Off by default. When enabled, it may apply review suggestions within fixed ranges, such as 60–300 bps for entry and 20–50 USDT per clip. A replay loss of more than 0.5 USDT relative to the current settings blocks automatic application. An unavailable replay does not block an otherwise in-range suggestion. Autopilot can switch an asset off but cannot turn it on.
+- **Autopilot within limits.** Off by default. When enabled, it may apply review suggestions within fixed ranges, such as 60–300 bps for entry and 20–50 USDT per clip. All suggestions for one asset are replayed together against the current settings, and a combined loss of more than 0.5 USDT blocks all of them. A single in-range suggestion still applies if the replay is unavailable. Autopilot can switch an asset off but cannot turn it on. Switching off stops new entries; open positions keep their stop-loss and exit rules.
 - **Opportunity radar.** It ranks executable buy and sell edges on the three main pools. Every 10 minutes it also quotes WHSK/USDT on HSKSwap, DODO, WoofSwap and HyperIndex and checks each quoted cross-DEX round trip after fees and estimated gas. Those routes are watch-only because one contract call trades one whitelisted HSKSwap pool. The radar maps HSKSwap V3 pools by estimated depth and flags pools created in the last 24 hours.
 - **MCP for other agents.** Claude Desktop, Cursor and other stdio MCP clients can read markets, estimate waits, draft orders and rebalances, run what-if backtests and inspect opportunities. A human confirms drafts under **Orders → Pending drafts**. The server does not expose `cancel_order`. [MCP setup and tool list](engine/src/mcp/README.md)
 
@@ -126,7 +126,7 @@ WBTC traded at a persistent discount to Binance (median 1.6%), and its pool mid 
 | WETH | 71 | −0.46% | −1.14% |
 | WBTC | 42 | −1.24% | −1.97% |
 
-When the exchange fell 1.5% in an hour, selling at the trigger beat waiting for the pool by 0.6–0.7 percentage points on all three assets. Both edges use the exchange price at the trigger.
+When the exchange fell 1.5% in an hour, a sale quoted on the lagging pool at the trigger beat waiting for the pool by 0.6–0.7 percentage points on all three assets. Both edges use the exchange price at the trigger. These are quotes, not simulated stop orders: a live stop sells only while the pool's bid is within its price limit (by default no more than 1% below the exchange) and expires after a 15-minute window.
 
 **Auto-gap mode**
 
@@ -143,7 +143,7 @@ Gap capture was positive on every asset. WHSK made +$14.26 while HSK fell 51%. T
 
 **Coverage and replay assumptions**
 
-- We used five-minute Binance closes for ETH and BTC and five-minute MEXC closes for HSK. Gate’s archived HSK bars were hourly until 2026-10-24 11:00 UTC. A reference up to an hour old made the WHSK pool look cheap during HSK’s decline, and auto-gap lost $45.11 with Gate. With Gate, smart-order improvements rose to 0.58 pp on both sides. Selling at the stop trigger still beat waiting (+0.31% vs −0.02%). The live engine requires exchange quotes no older than 15 seconds.
+- We used five-minute Binance closes for ETH and BTC and five-minute MEXC closes for HSK. Gate’s archived HSK bars were hourly until 2026-10-24 11:00 UTC. A reference up to an hour old made the WHSK pool look cheap during HSK’s decline, and auto-gap lost $45.11 with Gate. With Gate, smart-order improvements rose to 0.58 pp on both sides. A sale quoted at the stop trigger still beat waiting (+0.31% vs −0.02%). The live engine requires exchange quotes no older than 15 seconds.
 - The replay uses the engine’s decision code and the active liquidity recorded at each block. Quotes include the 0.3% fee and price impact. Simulated fills leave the historical pool price path unchanged. Results are before gas.
 - The default settings came from the 15-day November study, which falls within this window. The results show the historical direction of the effect and have limited value as a forecast.
 - The 15-day November study showed larger timing gains, with larger median absolute gaps for WETH and WHSK. Gains varied by month, which is why AI review and chat backtests recheck settings through the latest sample in the selected history. [Monthly results and methods](research/FINDINGS.md)
@@ -157,7 +157,7 @@ node src/autogap/replay.ts --asset all --data-dir ../research/data/extended --us
 
 ### Mainnet live, read-only (shadow)
 
-**Simulated fills.** Auto-gap bought 80 USDT each of WBTC and WETH. The two WBTC buys on 2026-11-26 had edges of +2.36% and +2.44% against the exchange. The WETH buys on 2026-11-27 had edges of +1.14% and +1.00%. At 05:11:32 UTC on 2026-11-27, exchange-marked P&L was +5.09 USDT. Pool sell quotes were still 2.3–2.5% below the exchange, so selling back to the pools would have yielded an estimated +1.15 USDT. Realized P&L was zero at that snapshot.
+**Simulated fills.** Auto-gap completed one round trip each on WBTC and WETH, 80 USDT per asset. WBTC bought on 2026-11-26 at +2.36% and +2.44% edge against the exchange and, after the 24-hour hold, sold on 2026-11-27 at −0.11% and −0.27%. WETH bought on 2026-11-27 at +1.14% and +1.00%. When ETH fell later that day, its stop-loss fired and sold into the lagging pool at +1.49% and +1.35%, above the exchange price. The eight fills captured +3.76 USDT of edge, but ETH fell about 4.5% and BTC about 3% while held, so realized P&L was −2.41 USDT before gas. This is why the scoreboard reports edge and inventory drift separately.
 
 **Opportunity radar, 2026-11-27.** The read-only scan found 18 HSKSwap V3 pools. Only three had substantial priced depth (WHSK ~$835k, WBTC ~$91k and WETH ~$85k). The smaller WHSK venues held only ~$70–$490 each. At the tested sizes of 1, 5 and 20 USDT, no quoted cross-DEX round trip was profitable after fees and estimated gas. That is why Nunchi trades the main pools against the exchange lag. [Recorded pool balances](engine/test/fixtures/radar_block_30706251.json) · [Read-only scan script](engine/scripts/radar-smoke.ts)
 
@@ -174,7 +174,7 @@ Public deployment and transaction evidence is pending. The Contracts table below
 ### Tests
 
 - The contract suite includes 34 unit and fuzz tests plus 8 mainnet-fork tests against HSKSwap pools and QuoterV2.
-- The engine suite includes 300 offline tests covering decisions, chat and review, autopilot bounds, rebalancing, radar and MCP.
+- The engine suite includes 321 offline tests covering decisions, chat and review, autopilot bounds, rebalancing, radar and MCP.
 
 ## Architecture and safety
 

@@ -37,7 +37,7 @@ In 2,132 ten-minute samples, WBTC/USDT was more than 1% away from Binance 62% of
 ## How the AI works
 
 - **Chat and backtests.** In English, Chinese or Korean, ask for positions, P&L, why an order is waiting, a historical wait estimate or a what-if backtest. OpenAI tool calling drafts every order type, including rebalance legs. Change position size, trade frequency, risk appetite or target assets through one-click proposal cards. Before presenting numeric auto-gap changes, the agent requests a replay through the live decision code. When history is available the card compares current and proposed P&L before gas and sell counts. Simple on/off switches skip replay. On-chain limit proposals go to the owner panel for a MetaMask signature.
-- **AI review and autopilot.** Hourly, and after sharp exchange moves, large gaps, new fills or a 24-hour hold, the AI records a risk level, observations and up to three suggestions in all three languages. Numeric suggestions use the same replay check. Each review logs the SHA-256 of its input. Optional autopilot starts off. It can apply changes only within fixed bounds and can disable an asset but never enable one. A replay loss of more than 0.5 USDT relative to current settings blocks automatic application. An unavailable replay alone does not block it.
+- **AI review and autopilot.** Hourly, and after sharp exchange moves, large gaps, new fills or a 24-hour hold, the AI records a risk level, observations and up to three suggestions in all three languages. Numeric suggestions use the same replay check. Each review logs the SHA-256 of its input. Optional autopilot starts off. It can apply changes only within fixed bounds and can disable an asset but never enable one. A disabled asset opens no new positions, and open inventory keeps its exit rules. All suggestions for an asset are replayed together against the current settings, and a combined loss of more than 0.5 USDT blocks them all. An unavailable replay alone does not block a single suggestion.
 - **Opportunity radar.** It ranks executable main-pool edges, maps HSKSwap V3 pools by depth and flags pools created in the last 24 hours. It quotes WHSK/USDT on HSKSwap, DODO, WoofSwap and HyperIndex and checks each pair of venues in both directions after fees and estimated gas. These round trips are watch-only because the contract trades one whitelisted HSKSwap pool per call.
 - **MCP and dashboard.** Claude Desktop, Cursor and other MCP clients can check markets, wait estimates, backtests and opportunities, and draft orders. Humans confirm them in **Orders → Pending drafts**. MCP excludes `cancel_order`. The dashboard has English, Chinese and Korean views for markets, the 24-hour gap chart, orders and pending drafts, auto-gap, the scoreboard, AI review, radar, chat, wallet and owner controls.
 
@@ -82,7 +82,7 @@ WBTC traded at a persistent discount to Binance (median 1.6%), and its pool mid 
 | WETH | 71 | −0.46% | −1.14% |
 | WBTC | 42 | −1.24% | −1.97% |
 
-When the exchange fell 1.5% in an hour, selling at the trigger beat waiting for the pool by 0.6–0.7 percentage points on all three assets. Both edges use the exchange price at the trigger.
+When the exchange fell 1.5% in an hour, a sale quoted on the lagging pool at the trigger beat waiting for the pool by 0.6–0.7 percentage points on all three assets. Both edges use the exchange price at the trigger. These are quotes, not simulated stop orders: a live stop sells only while the pool's bid is within its price limit (by default no more than 1% below the exchange) and expires after a 15-minute window.
 
 **Auto-gap mode**
 
@@ -99,7 +99,7 @@ Gap capture was positive on every asset. WHSK made +$14.26 while HSK fell 51%. T
 
 **Coverage and replay assumptions**
 
-- We used five-minute Binance closes for ETH and BTC and five-minute MEXC closes for HSK. Gate’s archived HSK bars were hourly until 2026-10-24 11:00 UTC. A reference up to an hour old made the WHSK pool look cheap during HSK’s decline, and auto-gap lost $45.11 with Gate. With Gate, smart-order improvements rose to 0.58 pp on both sides. Selling at the stop trigger still beat waiting (+0.31% vs −0.02%). The live engine requires exchange quotes no older than 15 seconds.
+- We used five-minute Binance closes for ETH and BTC and five-minute MEXC closes for HSK. Gate’s archived HSK bars were hourly until 2026-10-24 11:00 UTC. A reference up to an hour old made the WHSK pool look cheap during HSK’s decline, and auto-gap lost $45.11 with Gate. With Gate, smart-order improvements rose to 0.58 pp on both sides. A sale quoted at the stop trigger still beat waiting (+0.31% vs −0.02%). The live engine requires exchange quotes no older than 15 seconds.
 - The replay uses the engine’s decision code and the active liquidity recorded at each block. Quotes include the 0.3% fee and price impact. Simulated fills leave the historical pool price path unchanged. Results are before gas.
 - The default settings came from the 15-day November study, which falls within this window. The results show the historical direction of the effect and have limited value as a forecast.
 - The 15-day November study showed larger timing gains, with larger median absolute gaps for WETH and WHSK. Gains varied by month, which is why AI review and chat backtests recheck settings through the latest sample in the selected history. See the monthly table in `research/FINDINGS.md`.
@@ -112,10 +112,10 @@ node src/autogap/replay.ts --asset all --data-dir ../research/data/extended --us
 ```
 
 - **Mainnet live read-only (radar, 2026-11-27).** Of 18 HSKSwap V3 pools, only three had substantial depth (WHSK ~$835k, WBTC ~$91k, WETH ~$85k). The smaller WHSK venues held only ~$70–$490 each. Across the sizes tested from 1–20 USDT, no cross-DEX round trip covered fees and estimated gas. This is why Nunchi trades the main pools against the exchange lag.
-- **Mainnet live read-only (shadow).** The simulated buys had fill-time edges of +2.36% and +2.44% for WBTC and +1.14% and +1.00% for WETH. At 05:11:32 UTC on 2026-11-27 the positions showed +5.09 USDT at exchange prices, an estimated +1.15 USDT if sold into the pools and zero realized P&L.
+- **Mainnet live read-only (shadow).** Auto-gap completed one simulated round trip each on WBTC and WETH. The buys filled at +2.36% and +2.44% (WBTC) and +1.14% and +1.00% (WETH) against the exchange. When ETH fell, WETH's stop-loss sold into the lagging pool at +1.49% and +1.35%, and WBTC unwound after 24 hours at −0.11% and −0.27%. Edge captured: +3.76 USDT. Inventory drift: −6.17 USDT. Realized: −2.41 USDT before gas.
 - **Mainnet fork.** A local deployment funded with 100 USDT bought WETH with 20 USDT. The receipt, gas, event and decision hash matched the scoreboard. The owner panel exercised pause, resume, deposit and withdrawal on the fork.
 - **Mainnet live.** Deployment and transaction evidence pending. Contract `[deployed 2026-11-28]` · `[Blockscout link]`.
-- **Tests.** 34 unit and fuzz contract tests, 8 mainnet-fork contract tests and 300 offline engine tests.
+- **Tests.** 34 unit and fuzz contract tests, 8 mainnet-fork contract tests and 321 offline engine tests.
 
 ## Safety
 
