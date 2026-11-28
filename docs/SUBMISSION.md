@@ -4,14 +4,18 @@
 
 ## 当前状态
 
-- Build 已于 2026-11-26 创建并提交到 **AI Agent Trading** 赛道：`https://dorahacks.io/build/52076`。成员：Wayde（所有者）、yigel124、Yiping-Yin。
+- Build 已于 2026-11-26 创建并提交到 **AI Agent Trading** 赛道：`https://dorahacks.io/build/52076`。成员：Wayde（所有者）、yigel124、Yiping-Yin、peidongliu。
 - 截止前可以随时修改：登录后打开 Build 页面，点编辑，改完保存即可，不需要重新提交。
+- 2026-11-27 已完成：右栏的 Build 详情换成了下方文案；GitHub 仓库的 About 填好了简介、网址和标签。
+- 比赛规则（比赛页 Submission Requirements）：
+  - 提交时要求提供演示视频和 Git 链接，没有部署要求。
+  - 入选 Demo 的队伍必须把合约部署到 HSK Chain 主网；获奖队伍也要部署到主网才能领奖。
+  - 能去首尔现场讲的队伍优先入选 Demo，海外队伍可以线上讲。
 - 还要补的内容：
-  - 右栏的 Build 详情使用下方文案，回放命令与数据见仓库。
-  - **+ Video**：视频录好后填 YouTube 链接。
+  - **+ Video**：按 [DEMO_SCRIPT.md](DEMO_SCRIPT.md) 录好后填 YouTube 链接。
   - **+ Other**：演示文稿的分享链接或 PDF。
   - **网址栏**：合约部署并验证后填 Blockscout 合约页面。
-  - 详情里的主网部署和浏览器占位也要换成实际记录，再补首批成交的交易链接。
+  - 主网部署后，把详情里的 Mainnet live 一行换成合约地址和首批成交的交易链接。
 
 ## 右栏：Build 详情（整段复制到编辑器，替换原来的内容）
 
@@ -114,7 +118,7 @@ node src/autogap/replay.ts --asset all --data-dir ../research/data/extended --us
 - **Mainnet live read-only (radar, 2026-11-27).** Of 18 HSKSwap V3 pools, only three had substantial depth (WHSK ~$835k, WBTC ~$91k, WETH ~$85k). The smaller WHSK venues held only ~$70–$490 each. Across the sizes tested from 1–20 USDT, no cross-DEX round trip covered fees and estimated gas. This is why Nunchi trades the main pools against the exchange lag.
 - **Mainnet live read-only (shadow).** Auto-gap completed one simulated round trip each on WBTC and WETH. The buys filled at +2.36% and +2.44% (WBTC) and +1.14% and +1.00% (WETH) against the exchange. When ETH fell, WETH's stop-loss sold into the lagging pool at +1.49% and +1.35%, and WBTC unwound after 24 hours at −0.11% and −0.27%. Edge captured: +3.76 USDT. Inventory drift: −6.17 USDT. Realized: −2.41 USDT before gas.
 - **Mainnet fork.** A local deployment funded with 100 USDT bought WETH with 20 USDT. The receipt, gas, event and decision hash matched the scoreboard. The owner panel exercised pause, resume, deposit and withdrawal on the fork.
-- **Mainnet live.** Deployment and transaction evidence pending. Contract `[deployed 2026-11-28]` · `[Blockscout link]`.
+- **Mainnet live.** Deployment pending. The contract and the first transactions will be linked here.
 - **Tests.** 34 unit and fuzz contract tests, 8 mainnet-fork contract tests and 322 offline engine tests.
 
 ## Safety
@@ -146,5 +150,5 @@ HSKSwap 池价经常比交易所慢几个小时。在 15 天回放里，100 美�
 - [ ] 视频已上传 YouTube（"公开"或"不公开列出"都行），在无痕窗口里能打开。
 - [ ] 演示文稿已导出 PDF，或者分享链接设成了任何人可看。
 - [ ] Build 详情中的回放表、口径说明、测试数与最终记录一致，主网部署和交易链接可打开。
-- [ ] 三位成员都已在比赛页报名。
+- [ ] 四位成员都已在比赛页报名。
 - [ ] 最晚**太平洋时间 12/2 18:00** 改完，留两小时余量。

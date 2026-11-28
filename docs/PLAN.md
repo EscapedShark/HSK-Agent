@@ -325,7 +325,7 @@ execute(pool, zeroForOne, amountIn, minAmountOut, deadline, orderId, reasonHash)
 
 1. **测试网演练**（周五）：用占位池子配置部署到测试网，在测试网浏览器上验证源码，用 MetaMask 试一遍所有者操作（暂停、改限额、提取）。
 2. **主网部署**（周六，你们自己运行）：
-   - 用 `forge script ... --broadcast` 部署，约 1–2 百万 gas，不到 1 HSK；
+   - 用 `forge script ... --broadcast` 部署，约 290 万 gas，按 500 gwei 的 Gas 价约 1.5 HSK；
    - 在 Blockscout 上验证源码；
    - 把地址写进 `.env` 和 `deployments/mainnet.json`。
 3. **主网验收**（周六，你们自己运行）：

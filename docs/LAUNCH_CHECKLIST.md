@@ -71,7 +71,7 @@ Get-Content -LiteralPath 'E:\HSK\.env' | Where-Object { $_ -match '^\s*(OWNER_AD
 & "$env:USERPROFILE\.foundry\bin\forge.exe" script script/Deploy.s.sol:Deploy --rpc-url https://mainnet.hsk.xyz
 ```
 
-2. **正式部署，同时验证源码**。花费不到 1 HSK 的 Gas：
+2. **正式部署，同时验证源码**。Gas 由机器人钱包支付：按现在 500 gwei 的 Gas 价，约 1.5 HSK：
 
 ```powershell
 & "$env:USERPROFILE\.foundry\bin\forge.exe" script script/Deploy.s.sol:Deploy --rpc-url https://mainnet.hsk.xyz --broadcast --verify --verifier blockscout --verifier-url 'https://hsk.blockscout.com/api/'
