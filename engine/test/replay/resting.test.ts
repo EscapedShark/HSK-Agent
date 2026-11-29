@@ -156,3 +156,31 @@ test("data recorded without liquidity falls back to the replay's constants", asy
   assert.deepEqual(await replayRestingOrders("WETH", "sell", [legacy], 100, policy),
     await replayRestingOrders("WETH", "sell", [samples(path)], 100, policy));
 });
+
+test("a range never starts on the wrong side of its limit", () => {
+  // Tick -230280 is a spacing boundary near a price of 99.9. A limit half a tick above it belongs to the
+  // next boundary up for a sell and to this one for a buy.
+  const boundary = -230280;
+  const justAbove = priceOfTick(boundary + 0.5), justBelow = priceOfTick(boundary - 0.5);
+  const sellAt = (refMid: number) => restingRange("sell", samples([[90, refMid]])[0], ONE_WETH, 0);
+  const buyAt = (refMid: number) => restingRange("buy", samples([[110, refMid]])[0], 100_000_000n, 0);
+  assert.equal(sellAt(justAbove).lower, boundary + TICK_SPACING);
+  assert.equal(sellAt(justBelow).lower, boundary);
+  assert.equal(buyAt(justAbove).upper, boundary);
+  assert.equal(buyAt(justBelow).upper, boundary - TICK_SPACING);
+  for (const refMid of [justAbove, justBelow, 99.37, 101]) {
+    assert.ok(priceOfTick(sellAt(refMid).lower) >= refMid);
+    assert.ok(priceOfTick(buyAt(refMid).upper) <= refMid);
+  }
+});
+
+test("a leftover swapped at the deadline starts from the price the last clip left behind", async () => {
+  // The pool and the exchange stay at 100, and the reference is unusable until the deadline. The one
+  // attempt there sells a 100 USDT clip of a 500 USDT order, and the remaining 400 is swapped after it.
+  const path = Array.from({ length: 150 }, (): [number, number] => [100, 100]);
+  const segment = samples(path).map((sample, index) => ({ ...sample, referenceReliable: index === 144 }));
+  const waited = await replayRestingOrders("WETH", "sell", [segment], 500, null);
+  assert.equal(waited.orders, 1);
+  // Clip and leftover together are the same swap as selling it all at arrival. Only the second transaction's gas differs.
+  assert.ok(Math.abs(waited.moneyAfterGasBps! + GAS_USDT.swap / 500 * 10_000) < 1e-3);
+});

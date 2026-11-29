@@ -65,7 +65,8 @@ type Priced = Pick<HistoricalSample, "sqrtPriceX96">;
 type Quoted = Pick<HistoricalSample, "asset" | "sqrtPriceX96" | "refMid">;
 
 const sqrtOf = (sample: Priced) => Number(sample.sqrtPriceX96) / Q96;
-const tickOfSqrt = (sqrt: number) => Math.floor(Math.log(sqrt * sqrt) / Math.log(1.0001));
+const exactTickOfSqrt = (sqrt: number) => Math.log(sqrt * sqrt) / Math.log(1.0001);
+const tickOfSqrt = (sqrt: number) => Math.floor(exactTickOfSqrt(sqrt));
 const sqrtOfTick = (tick: number) => 1.0001 ** (tick / 2);
 // Data recorded before the extended backfill has no liquidity column. The replay falls back the same way.
 const liquidityOf = (sample: Pick<HistoricalSample, "asset" | "liquidity">) => sample.liquidity ?? REPLAY_LIQUIDITY[sample.asset];
@@ -74,7 +75,8 @@ const liquidityOf = (sample: Pick<HistoricalSample, "asset" | "liquidity">) => s
 export function restingRange(side: OrderSide, sample: Quoted, amountRaw: bigint, offsetBps: number): RestingRange {
   const tick = tickOfSqrt(sqrtOf(sample));
   const limit = sample.refMid! * (side === "sell" ? 1 + offsetBps / 10_000 : 1 - offsetBps / 10_000);
-  const limitTick = tickOfSqrt(Math.sqrt(limit / 10 ** (POOLS[sample.asset].token0.decimals - 6)));
+  // The limit keeps the fraction of its tick: floored first, a sell range could start just below the limit.
+  const limitTick = exactTickOfSqrt(Math.sqrt(limit / 10 ** (POOLS[sample.asset].token0.decimals - 6)));
   const lower = side === "sell"
     ? Math.ceil(Math.max(limitTick, tick + 1) / TICK_SPACING) * TICK_SPACING
     : Math.floor(Math.min(limitTick, tick) / TICK_SPACING) * TICK_SPACING - TICK_SPACING;
@@ -131,6 +133,7 @@ async function simulateOrder(window: Segment, side: OrderSide, sizeUsdt: number,
   });
   let resting: RestingRange | null = null;
   let opened = 0, closed = 0, swaps = 0, restingInRaw = 0n, edgeSeenWeight = 0, edgeRestingWeight = 0;
+  let lastClip = { inRaw: 0n, outRaw: 0n };
 
   for (const [index, sample] of window.entries()) {
     if (resting && policy && index > 0) {
@@ -172,6 +175,7 @@ async function simulateOrder(window: Segment, side: OrderSide, sizeUsdt: number,
         edgeBps: decision.edgeBps!, refPriceAtDecision: sample.refMid!,
       });
       swaps++;
+      if (index === window.length - 1) lastClip = { inRaw: decision.amountInRaw, outRaw: decision.expectedOutRaw };
     }
     if (order.status !== "active") break;
     // Rest only when the taker rule chose to wait: after a clip it may want to trade again at the next sample.
@@ -195,9 +199,12 @@ async function simulateOrder(window: Segment, side: OrderSide, sizeUsdt: number,
   if (resting) closed++;
 
   // Money outcome: whatever is still unfilled is swapped at the last sample of the window, whatever the price.
+  // A clip that traded at that sample has already moved the pool, so the leftover is priced as the rest of one swap.
   const last = window[window.length - 1];
   const leftover = order.amountInRaw - order.filledInRaw;
-  const leftoverOut = leftover > 0n ? replayQuote(side, leftover, last.sqrtPriceX96, liquidityOf(last)) : 0n;
+  const leftoverOut = leftover > 0n
+    ? replayQuote(side, lastClip.inRaw + leftover, last.sqrtPriceX96, liquidityOf(last)) - lastClip.outRaw
+    : 0n;
   const immediateOut = replayQuote(side, amountInRaw, arrival.sqrtPriceX96, liquidityOf(arrival));
   let weighted = 0, weight = 0;
   for (const fill of order.fills) {
