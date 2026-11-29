@@ -26,7 +26,7 @@ async function exchangePrices(): Promise<RadarPrices> {
     const tickers = samples.filter(({ config }) => config.asset === asset).map(({ ticker }) => ticker);
     const { mid } = computeReference(tickers, nowMs);
     prices[asset] = mid ?? FALLBACK_PRICES[asset];
-    priceSources[asset] = mid === null ? "hardcoded fallback" : `median of ${tickers.filter(Boolean).length} exchange tickers`;
+    priceSources[asset] = mid === null ? "hardcoded fallback" : `exchange median, ${tickers.filter(Boolean).length} tickers received`;
   }
   return prices;
 }

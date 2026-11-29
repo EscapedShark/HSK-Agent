@@ -97,6 +97,9 @@ export const REFERENCE_CONFIG = {
   maxAgeMs: 15000,
   minSources: 2,
   disagreementThresholdBps: 40,
+  // An exchange whose latest quote has a bid-ask spread wider than this, in bps of its mid, does not
+  // count towards the reference. Infinity makes every quote count.
+  maxQuoteSpreadBps: 100,
   includeUsd: false,
 };
 export const MONITOR_CONFIG = {

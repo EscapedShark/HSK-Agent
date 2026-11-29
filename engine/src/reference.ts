@@ -5,6 +5,7 @@ export type ReferenceOptions = {
   maxAgeMs: number;
   minSources: number;
   disagreementThresholdBps: number;
+  maxQuoteSpreadBps: number;
   includeUsd: boolean;
 };
 
@@ -21,6 +22,9 @@ export function computeReference(
   options: Partial<ReferenceOptions> = {},
 ): Reference {
   const { maxAgeMs, minSources, disagreementThresholdBps, includeUsd } = { ...REFERENCE_CONFIG, ...options };
+  // A missing limit means the default. Anything that is not zero or more would switch the check off unnoticed.
+  const maxQuoteSpreadBps = options.maxQuoteSpreadBps ?? REFERENCE_CONFIG.maxQuoteSpreadBps;
+  if (!(maxQuoteSpreadBps >= 0)) throw new RangeError("maxQuoteSpreadBps must be zero or more.");
   const bySource = new Map<Ticker["source"], Ticker>();
   for (const ticker of tickers) {
     if (!ticker || (!includeUsd && ticker.quote === "USD")) continue;
@@ -30,7 +34,12 @@ export function computeReference(
     if (!previous || ticker.fetchedAtMs > previous.fetchedAtMs) bySource.set(ticker.source, ticker);
   }
 
-  const mids = Array.from(bySource.values(), ({ mid }) => mid).sort((a, b) => a - b);
+  // A quote with a wide bid-ask spread says little about the price, so that exchange does not count.
+  // The last term allows for rounding when subtracting two prices at the limit.
+  const tooWide = ({ bid, ask, mid }: Ticker) =>
+    ask - bid > mid * (maxQuoteSpreadBps / 10_000) + Number.EPSILON * ask;
+  const mids = Array.from(bySource.values()).filter(ticker => !tooWide(ticker))
+    .map(({ mid }) => mid).sort((a, b) => a - b);
   if (mids.length < Math.max(2, minSources)) return { mid: null, disagreementBps: null, unreliable: false };
   const center = Math.floor(mids.length / 2);
   const mid = mids.length % 2 ? mids[center] : mids[center - 1] / 2 + mids[center] / 2;
