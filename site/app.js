@@ -35,7 +35,7 @@ const executorFromBlock = preview ? null : CONFIG.executorFromBlock;
 const state = {
   live: new Map(), block: null, liveAt: null,
   history: new Map(), trades: new Map(CONFIG.pools.map(pool => [pool.asset, []])), opening: new Map(),
-  scannedTo: null, seen: new Set(), events: [], references: new Map(), fillsError: null, bound: 0.01,
+  scannedTo: null, scannedAt: null, seen: new Set(), events: [], references: new Map(), fillsError: null, bound: 0.01,
 };
 const nowS = () => Date.now() / 1000;
 const windowStartS = () => nowS() - CONFIG.windowDays * 86_400;
@@ -219,6 +219,7 @@ async function loadHistory() {
     }
   }
   state.scannedTo = Math.max(state.scannedTo ?? 0, headBlock);
+  state.scannedAt = Date.now();
   state.fillsError = null;
 
   const limit = CONFIG.windowDays * 86_400 / CONFIG.barSeconds;
@@ -495,6 +496,12 @@ function renderFills() {
     parts.push(el('div', { class: 'card notice' },
       el('strong', { text: `No fills ${scope}.` }), 'The page found no Executed events from this address in that range.'));
   } else {
+    // The rows stay on screen when a later scan fails, so say how old they are.
+    if (state.fillsError) {
+      parts.push(el('div', { class: 'card notice' },
+        el('strong', { text: 'The latest read of the chain failed.' }),
+        `The fills below are as of ${timeOfDay(state.scannedAt)}. Newer ones may be missing.`));
+    }
     const known = fills.filter(fill => fill.usdtAmount !== null);
     const priced = known.filter(fill => fill.edge !== null);
     const volume = known.reduce((sum, fill) => sum + fill.usdtAmount, 0);
