@@ -16,6 +16,7 @@
   - **+ Other**：演示文稿的分享链接或 PDF。
   - **网址栏**：合约部署并验证后填 Blockscout 合约页面。
   - 主网部署后，把详情里的 Mainnet live 一行换成合约地址和首批成交的交易链接。
+  - **公开证据页**：把 `site/` 发布到公开地址后，把网址填进 Build 的网址栏，并在详情的 Mainnet live 一行里加上链接。发布前先在 `site/app.js` 里填好合约地址和部署区块。
 
 ## 右栏：Build 详情（整段复制到编辑器，替换原来的内容）
 
@@ -119,7 +120,8 @@ node src/autogap/replay.ts --asset all --data-dir ../research/data/extended --us
 - **Mainnet live read-only (shadow).** Auto-gap completed one simulated round trip each on WBTC and WETH. The buys filled at +2.36% and +2.44% (WBTC) and +1.14% and +1.00% (WETH) against the exchange. When ETH fell, WETH's stop-loss sold into the lagging pool at +1.49% and +1.35%, and WBTC unwound after 24 hours at −0.11% and −0.27%. Edge captured: +3.76 USDT. Inventory drift: −6.17 USDT. Realized: −2.41 USDT before gas.
 - **Mainnet fork.** A local deployment funded with 100 USDT bought WETH with 20 USDT. The receipt, gas, event and decision hash matched the scoreboard. The owner panel exercised pause, resume, deposit and withdrawal on the fork.
 - **Mainnet live.** Deployment pending. The contract and the first transactions will be linked here.
-- **Tests.** 34 unit and fuzz contract tests, 8 mainnet-fork contract tests and 322 offline engine tests.
+- **Tests.** 34 unit and fuzz contract tests, 8 mainnet-fork contract tests and 339 offline engine tests.
+- **Tested and dropped.** We replayed resting the unfilled part of an order in the pool as a range order. It left 100 USDT orders worse off than plain waiting, and helped 500 USDT orders by a few basis points only under an optimistic fill model, so the executor stays swap-only. The replay is in `research/FINDINGS.md`, section 14.
 
 ## Safety
 

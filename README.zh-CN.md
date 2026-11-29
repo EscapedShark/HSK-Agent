@@ -155,6 +155,14 @@ node src/replay/run.ts --asset all --side both --data-dir ../research/data/exten
 node src/autogap/replay.ts --asset all --data-dir ../research/data/extended --usable-only
 ```
 
+### 试过但没有采用：挂单
+
+我们还回放了一个变体：把订单未成交的部分以一个 tick 间距宽的区间单挂在池子里，让抹平价差的那笔交易来成交它。在同样的六至七个月里，它算不上可靠的改进。100 USDT 订单在我们试过的两种成交假设下，三种资产的买卖两侧最终到手都比单纯等待少。500 USDT 订单只有在乐观的成交假设下才多出几个基点。挂单很少成交，到下一个样本时交易所价格已经对它不利，每次改挂还要花 Gas。因此执行合约仍然只做兑换。表格见 [research/FINDINGS.md](research/FINDINGS.md) 第 14 节。
+
+```powershell
+node src/replay/resting.ts --data-dir ../research/data/extended --offset-bps "30,0,-30,-60,-90,-120"
+```
+
 ### 主网实时只读（影子模式）
 
 **模拟成交。** 自动价差模式在 WBTC 和 WETH 上各完成了一轮买卖，每个资产 80 USDT。WBTC 于 2026-11-26 买入，相对交易所的成交边际为 +2.36% 和 +2.44%；持仓满 24 小时后，于 2026-11-27 以 −0.11% 和 −0.27% 放宽平仓。WETH 于 2026-11-27 买入，边际为 +1.14% 和 +1.00%；当天晚些时候 ETH 下跌触发止损，在滞后的池子里以 +1.49% 和 +1.35% 卖出，高于交易所价格。八笔成交共获得 +3.76 USDT 的边际，但持仓期间 ETH 跌了约 4.5%、BTC 跌了约 3%，扣 Gas 前已实现盈亏为 −2.41 USDT。这也是记分牌把成交边际和持仓涨跌分开统计的原因。
@@ -171,10 +179,12 @@ node src/autogap/replay.ts --asset all --data-dir ../research/data/extended --us
 
 主网部署和交易记录待补。下方合约表预留了已验证合约地址和区块浏览器链接的位置。
 
+[`site/`](site/) 里的静态页面让任何人不用安装就能核对这两项。它在读者的浏览器里用 HSK Chain 和交易所公开数据重新计算各池与交易所的价差。合约部署后，它还会从合约事件里列出每一笔成交。
+
 ### 测试
 
 - 合约包含 34 项单元及模糊测试，另有 8 项针对 HSKSwap 池子与 QuoterV2 的主网分叉测试。
-- 引擎包含 322 项离线测试，覆盖决策、对话与复盘、自动调整范围、智能调仓、机会雷达和 MCP。
+- 引擎包含 339 项离线测试，覆盖决策、对话与复盘、自动调整范围、智能调仓、机会雷达、MCP 和公开证据页。
 
 ## 架构与安全
 
@@ -204,6 +214,8 @@ npm.cmd install
 node --test "test/**/*.test.ts"
 node src/runner/run.ts --mode shadow     # http://127.0.0.1:8787/
 ```
+
+macOS 和 Linux 上这几条命令相同，把 `npm.cmd` 换成 `npm` 即可。`engine/scripts/` 下的 `.ps1` 脚本只能在 Windows 上运行。
 
 连续多天运行影子模式时，用下方的自动重启脚本替代上面的引擎启动命令。在同一目录下分别运行两个回放命令，即可复现 15 天研究中的比较。
 

@@ -155,6 +155,14 @@ node src/replay/run.ts --asset all --side both --data-dir ../research/data/exten
 node src/autogap/replay.ts --asset all --data-dir ../research/data/extended --usable-only
 ```
 
+### Tested and not adopted: resting orders
+
+We also replayed a variant that rests the unfilled part of an order in the pool as a range order one tick spacing wide, so that the trade which closes the gap fills it. Over the same six to seven months it was not a reliable improvement. With 100 USDT orders the user ended up with less than under plain waiting on every asset and side, in both fill models we tried. With 500 USDT orders it came out a few basis points ahead only under the optimistic fill model. Resting orders filled rarely, the exchange was against them by the next sample, and each re-quote cost gas. The executor therefore stays swap-only. Section 14 of [research/FINDINGS.md](research/FINDINGS.md) has the tables.
+
+```powershell
+node src/replay/resting.ts --data-dir ../research/data/extended --offset-bps "30,0,-30,-60,-90,-120"
+```
+
 ### Mainnet live, read-only (shadow)
 
 **Simulated fills.** Auto-gap completed one round trip each on WBTC and WETH, 80 USDT per asset. WBTC bought on 2026-11-26 at +2.36% and +2.44% edge against the exchange and, after the 24-hour hold, sold on 2026-11-27 at −0.11% and −0.27%. WETH bought on 2026-11-27 at +1.14% and +1.00%. When ETH fell later that day, its stop-loss fired and sold into the lagging pool at +1.49% and +1.35%, above the exchange price. The eight fills captured +3.76 USDT of edge, but ETH fell about 4.5% and BTC about 3% while held, so realized P&L was −2.41 USDT before gas. This is why the scoreboard reports edge and inventory drift separately.
@@ -171,10 +179,12 @@ On the second fork the owner paused trading from the dashboard, observed `CONTRA
 
 Public deployment and transaction evidence is pending. The Contracts table below reserves space for the verified address and explorer link.
 
+The static page in [`site/`](site/) lets anyone check both without installing anything. In the reader's browser it recomputes each pool's gap to the exchange from HSK Chain and public exchange data. Once the contract is deployed, it also lists every fill from the contract's events.
+
 ### Tests
 
 - The contract suite includes 34 unit and fuzz tests plus 8 mainnet-fork tests against HSKSwap pools and QuoterV2.
-- The engine suite includes 322 offline tests covering decisions, chat and review, autopilot bounds, rebalancing, radar and MCP.
+- The engine suite includes 339 offline tests covering decisions, chat and review, autopilot bounds, rebalancing, radar, MCP and the evidence page.
 
 ## Architecture and safety
 
@@ -204,6 +214,8 @@ npm.cmd install
 node --test "test/**/*.test.ts"
 node src/runner/run.ts --mode shadow     # http://127.0.0.1:8787/
 ```
+
+On macOS and Linux these commands are the same, with `npm` in place of `npm.cmd`. The `.ps1` scripts under `engine/scripts/` are Windows-only.
 
 For a multi-day shadow run, use the restart script below in place of the runner command. Run the replays separately from the same directory to reproduce the 15-day comparison.
 
