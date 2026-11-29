@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nunchi · live evidence</title>
+  <meta name="description" content="HSKSwap pools trail the exchanges. This page recomputes the gap, and every Nunchi fill, in your browser from HSK Chain and public exchange data.">
+  <link rel="icon" href="nunchi-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-row">
+      <a class="brand" href="./">
+        <img src="nunchi-logo.svg" alt="" width="28" height="28">
+        <span>Nunchi</span>
+      </a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/WaydeWan/HSK-Agent">GitHub</a>
+        <a href="https://dorahacks.io/build/52076">DoraHacks</a>
+        <a id="contract-link" href="https://hsk.blockscout.com" hidden>Contract</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="intro">
+      <h1>HSKSwap runs behind the exchanges. Here is the gap, live.</h1>
+      <p>Nunchi is a trading agent for HSK Chain that times each trade to that lag. Your browser computes everything on this page from HSK Chain and public exchange data. Nothing here comes from our own servers, so you can check it.</p>
+      <p class="status" id="status" role="status">Loading the pools…</p>
+    </section>
+
+    <section aria-labelledby="now-title">
+      <div class="section-head">
+        <h2 id="now-title">The gap right now</h2>
+        <p>Each pool’s mid price against the exchange mid. A positive gap means the pool is priced above the exchange. A swap costs 0.3% in pool fees.</p>
+      </div>
+      <div class="tiles" id="tiles"></div>
+    </section>
+
+    <section aria-labelledby="week-title">
+      <div class="section-head">
+        <h2 id="week-title">The last 7 days</h2>
+        <p>The same gap at every 15-minute exchange close. A pool’s price changes only when someone trades it, so the line drifts while the exchange moves and jumps when a trade arrives.</p>
+      </div>
+      <div class="charts" id="charts"></div>
+    </section>
+
+    <section aria-labelledby="fills-title">
+      <div class="section-head">
+        <h2 id="fills-title">Nunchi’s fills on mainnet</h2>
+        <p>The fills the executor contract emitted, read from its events. Edge compares each fill price with the exchange just before the fill: positive means a buy below the exchange or a sale above it.</p>
+      </div>
+      <div id="fills"></div>
+    </section>
+
+    <section aria-labelledby="method-title">
+      <div class="section-head">
+        <h2 id="method-title">How this is measured</h2>
+      </div>
+      <ul class="notes">
+        <li><strong>Pool prices</strong> come from each HSKSwap V3 pool’s own state and Swap events on HSK Chain mainnet, read through the chain’s public RPC. Transaction links open the Blockscout explorer.</li>
+        <li><strong>Exchange prices</strong> are Binance for ETH and BTC and Gate for HSK. They are the two that let a browser read them directly. The engine itself takes the median of several exchanges, so its reference can differ slightly from this page.</li>
+        <li><strong>The gap</strong> is the pool mid divided by the exchange price, minus one. The cards use the exchange’s order-book mid; the charts use its 15-minute closes, with the live reading as the last point. The gap ignores the 0.3% pool fee and price impact, which a real trade pays.</li>
+        <li><strong>A fill’s price</strong> is the one the contract recorded from what the swap actually paid. <strong>Its edge</strong> uses the close of the last full one-minute exchange bar before the minute of the fill’s block. If the exchange has no such bar, the fill shows a dash and is left out of the average. The edge says how the fill compared with the exchange at that moment, not whether the position made money afterwards.</li>
+        <li><strong>Wrapped tokens</strong> can trade away from the exchange for reasons other than lag. The WBTC pool has sat below Binance for long stretches.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="more-title">
+      <div class="section-head">
+        <h2 id="more-title">More evidence</h2>
+      </div>
+      <ul class="notes">
+        <li><a href="https://github.com/WaydeWan/HSK-Agent#evidence">Replays over six to seven months</a>, with the commands that reproduce every table.</li>
+        <li><a href="https://github.com/WaydeWan/HSK-Agent/blob/main/research/FINDINGS.md">Research findings</a>, including what did not work.</li>
+        <li><a href="https://github.com/WaydeWan/HSK-Agent/blob/main/contracts/src/AgentExecutor.sol">The executor contract</a>: whitelisted pools, per-trade and daily caps, a TWAP guard, and withdrawals only to the owner.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="wrap foot">
+    <p>Nunchi · HSK Chain Horizon Hackathon, Seoul · MIT licence. Prices are shown for verification and are not investment advice.</p>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
