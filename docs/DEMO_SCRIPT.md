@@ -12,7 +12,7 @@
 
 - 主网合约已部署并存入 USDT，引擎以实盘模式运行。公开证据页的 `CONFIG.executor` 已填好，页面能公开访问。
 - 第 3 段的成交没法排练。合约里只有 USDT 时只能买，所以要等某个池子比交易所便宜约 1% 以上，WBTC 池最常见。提前下好订单，先录等待状态，成交后补录后半段。
-- **没有主网合约时**：第 3 段改在影子模式下录，保留 **Shadow mode (live data, simulated fills)** 标识，旁白里的 "the fill" 改成 "the simulated fill"。这一段停在影子记分牌上，删掉打开 Blockscout 和回到公开证据页的镜头，也删掉旁白的最后三句：影子成交不上链，公开页找不到它。主网分叉的演练记录另起一个镜头，字幕标 **Mainnet fork**。第 6 段的合约页换成仓库里的合约源码。
+- **没有主网合约时**：第 3 段改在影子模式下录，保留 **Shadow mode (live data, simulated fills)** 标识，旁白里的 "the fill" 改成 "the simulated fill"。这一段停在影子记分牌上，删掉打开 Blockscout 和回到公开证据页的镜头，也删掉旁白的最后三句：影子成交不上链，公开页找不到它。主网分叉的演练记录另起一个镜头，字幕标 **Mainnet fork**。第 6 段的暂停和恢复改在主网分叉上录，字幕同样标 **Mainnet fork**，合约页换成仓库里的合约源码。
 - 提前完成一次 AI 复盘。旁白中方括号里的数字按录制时的实际读数念，正负都照实。
 - 用 OBS 或系统录屏，分辨率 1920×1080，关闭通知，钱包密钥和 API 密钥不入画。
 
@@ -50,7 +50,9 @@
 
 ### 6. 谁能动钱（2:50–3:20）
 
-切到 **Owner panel**，点暂停，回到 **Orders** 看到 `CONTRACT_PAUSED`，再点恢复。打开 Blockscout 上已验证的合约页，停在 **Contract** 标签。
+切到 **Owner panel**，点 **Pause trading**，核对后在钱包里确认。交易确认后，**On-chain trading status** 由 **Active** 变为 **Paused**。再点 **Resume trading**，状态回到 **Active**。打开 Blockscout 上已验证的合约页，停在 **Contract** 标签。
+
+暂停期间可以加一个 **Orders** 的镜头：引擎下一次轮询后，一张等待中的订单的 **Next step** 显示 **Contract paused**。订单要走到向池子询价这一步才会显示这一行：不带条件（或条件已触发）、还没成交完、参考价可靠。第 3 段的买单一旦全部成交就不再评估，第 4 段的止损单在触发前只显示等待触发价。所以要录这个镜头，就在暂停前另下一张小额的 WETH 或 WBTC 买单，选当时池价不便宜的那个，免得它先成交。
 
 > The AI cannot confirm an order, sign or send. The engine’s key can trade three pools only, inside per-trade and daily caps, and it cannot withdraw. Those limits live in this verified contract. Either key can pause it. Only the owner’s wallet can resume it or change the limits.
 
