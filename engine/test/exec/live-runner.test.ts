@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -125,6 +128,37 @@ test('live storage refuses shadow or foreign state, and concurrent runners canno
     await assert.rejects(claimLiveExecution({ ...chain, operator: chain.owner }), /operator lock/);
   }
   finally { await release(); }
+});
+
+test('a killed runner frees its claim', {
+  skip: process.platform !== 'darwin' && 'covers the macOS file lock', timeout: 30_000,
+}, async t => {
+  // Addresses unique to this run keep concurrent suites on one machine apart.
+  const address = () => '0x' + randomBytes(20).toString('hex');
+  const snapshot = { chainId: 31337, operator: address(), executorAddress: address() } as Parameters<typeof claimLiveExecution>[0];
+  // The holder leaves with this process: its stdin closes even when the teardown below never runs.
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { claimLiveExecution } from ${JSON.stringify(new URL('../../src/runner/live-state.ts', import.meta.url).href)};
+    await claimLiveExecution(${JSON.stringify(snapshot)});
+    console.log('held');
+    process.stdin.on('close', () => process.exit()).resume();
+  `], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(async () => {
+    if (holder.exitCode === null && holder.signalCode === null) {
+      holder.kill('SIGKILL');
+      await once(holder, 'exit');
+    }
+    // Only this run used these two names, so removing its lock files cannot free anyone else's claim.
+    await Promise.all([`operator-31337-${snapshot.operator}`, `executor-31337-${snapshot.executorAddress}`]
+      .map(name => rm(`/var/tmp/hsk-${name}.lock`, { force: true })));
+  });
+  const [started] = await Promise.race([once(holder.stdout, 'data'), once(holder, 'exit')]);
+  assert.equal(String(started).trim(), 'held');
+  await assert.rejects(claimLiveExecution(snapshot), /operator lock/);
+  holder.kill('SIGKILL');
+  await once(holder, 'exit');
+  await (await claimLiveExecution(snapshot))();
+  await (await claimLiveExecution(snapshot))();
 });
 
 test('three determinate live failures block both strategies until a clean restart', async t => {

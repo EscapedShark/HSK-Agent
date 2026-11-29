@@ -1,3 +1,4 @@
+import { closeSync, constants, fchmodSync, openSync } from 'node:fs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,7 @@ import { prepareLiveState } from './engine.ts';
 // A second runner can use a different dashboard port or state directory. Claim the signer
 // before opening its journals. Windows named pipes and Linux abstract sockets die with the process.
 async function claim(name: string) {
+  if (process.platform === 'darwin') return claimFile(name);
   const path = process.platform === 'win32' ? `\\\\.\\pipe\\${name}`
     : process.platform === 'linux' ? `\0${name}` : join(tmpdir(), name + '.sock');
   const server = createServer(socket => socket.destroy());
@@ -18,6 +20,28 @@ async function claim(name: string) {
     server.listen(path, resolve);
   });
   return () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
+
+// macOS has neither. A socket file under tmpdir() exceeds its 104-byte path limit there and would
+// outlive a killed process, so the claim is a kernel lock taken with the open: the kernel drops it
+// when the process dies. node:fs does not export O_EXLOCK (0x20 in <sys/fcntl.h>). /var/tmp holds
+// files kept between reboots (hier(7)) and is the same path for every runner whatever its TMPDIR.
+// The empty file stays after release. The kernel resolves the path before it locks, so a runner
+// that already found a removed file could lock it while the next one creates and locks a new file.
+// For the same reason, deleting the file by hand while an engine runs defeats the claim.
+function claimFile(name: string) {
+  const path = `/var/tmp/${name}.lock`;
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK | 0x20, 0o644);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new Error('Cannot claim operator lock; '
+      + (code === 'EAGAIN' ? 'check for another running live engine' : `${code} opening ${path}`));
+  }
+  // Keep the file readable whatever the creator's umask, so another account can claim it later.
+  try { fchmodSync(fd, 0o644); } catch { /* another account owns the file */ }
+  return async () => closeSync(fd);
 }
 
 export async function claimLiveExecution(snapshot: PreflightSnapshot) {
